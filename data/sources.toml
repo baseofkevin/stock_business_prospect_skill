@@ -1,0 +1,89 @@
+# 采集源清单。换公司只改这里，不改代码。
+#
+# 三条规矩：
+#   1. 全都可以不写。只给代码也能跑（公告线按代码就能定位），缺哪项跳过哪项。
+#   2. 新公司没有配置时，默认走「东财公告」这一条通用线，任何 A 股都成立。
+#   3. 加一个源 = 加一段 kind；kind 只有下面这几种，选一个填参数即可。
+#        公告类：em_ann / cninfo_ann / cninfo_rep
+#        价格类：sina_futures / em_quote / page_regex
+#
+# 窗口不写就用 defaults。
+
+[defaults]
+days = 180                 # 默认回看天数
+max = 40                   # 每类最多拉几条
+sources = ["em_ann"]       # 没配置的公司走这条
+
+# 检索意图模板（discover.py 用）：{name} 公司名，{kw} 关键词，{code} 代码。
+# 这些是"通用角度"，任何公司都适用；行业专属角度靠 company 段里的 keywords 补。
+# 想加角度就加一行，比如环评、招聘、专利、海关、客户公告。
+intents = [
+  "{name} {kw}",
+  "{kw} 产能 投产 环评 批复",
+  "{kw} 招标 中标 合同",
+  "{name} 调研 纪要 电话会",
+  "{kw} 价格 库存 开工率",
+  "{name} 风险 诉讼 处罚 监管",
+  "{kw} 新增产能 退出 检修",
+  "{name} 招聘 扩招",
+]
+
+# 搜索被封时的 Cookie（按引擎名）。浏览器登录该站 → 开发者工具 → 复制 Cookie 整行粘进来。
+# 百度/搜狗微信基本必须给，不给就跳过，不影响别的渠道。
+# [defaults.cookies]
+# baidu = "BAIDUID=xxxx; BIDUPSID=xxxx"
+# weixin = "SNUID=xxxx; SUID=xxxx"
+# sogou = "SUID=xxxx"
+
+# ─────────────────────────────── 中盐化工
+[company.600328]
+name = "中盐化工"
+aliases = ["中盐"]
+keywords = ["纯碱", "PVC", "烧碱", "天然碱"]
+sources = ["em_ann", "cninfo_rep"]   # 公告 + 定期报告
+
+# 价格：期货主连。纯碱 SA、PVC V 都是中盐的核心产品价格锚。
+[[company.600328.price]]
+key = "soda_ash_futures"
+name = "纯碱期货主连"
+kind = "sina_futures"
+symbol = "SA0"
+unit = "元/吨"
+
+[[company.600328.price]]
+key = "pvc_futures"
+name = "PVC 期货主连"
+kind = "sina_futures"
+symbol = "V0"
+unit = "元/吨"
+
+# ─────────────────────────────── 钒钛股份
+[company.000629]
+name = "钒钛股份"
+aliases = ["钒钛"]
+keywords = ["五氧化二钒", "钒氮合金", "钛白粉", "钒电池"]
+sources = ["em_ann", "cninfo_rep"]
+
+# 钒没有期货，价格只能取现货页。page_regex 是通用兜底：
+# 填一个服务端渲染的页面 + 一个正则（第 1 个分组当数值），抓不到就跳过，不影响别的源。
+# 示例（按站点实际结构改，可用 --dry-run 先验证）：
+# [[company.000629.price]]
+# key = "v2o5_price"
+# name = "五氧化二钒 98% 片钒"
+# kind = "page_regex"
+# url = "https://example.com/v2o5"
+# regex = "片钒[^0-9]{0,20}([0-9.]+)"
+# unit = "万元/吨"
+# divisor = 1
+
+# ─────────────────────────────── 新公司模板（复制改代码即可，不用的整段删掉）
+# [company.000001]
+# name = "某某股份"
+# sources = ["em_ann"]
+#
+# [[company.000001.price]]
+# key = "some_price"
+# name = "主要产品市场价"
+# kind = "sina_futures"
+# symbol = "XX0"
+# unit = "元/吨"

@@ -1,0 +1,251 @@
+# 资料库：SQLite 的用法
+
+分析股票前景最容易犯的错不是算错，是**每次从零开始**——上次的价格数据、上次的判断、上次列的风险，全部丢掉。这个库就是为了让资料和判断能累积。
+
+脚本：`scripts/prospect_db.py`（纯标准库，无依赖）
+采集：`scripts/collect.py`（按需拉公告/定期报告/价格，配置在 `data/sources.toml`）
+数据库默认路径：**`data/prospect.db`（就在技能目录内）**，随技能一起迁移和备份。可用 `--db` 或环境变量 `STOCK_PROSPECT_DB` 指向别处。
+
+> 放在技能目录内意味着：拷走整个技能文件夹 = 拷走全部资料与判断历史。代价是**升级技能时不要覆盖 `data/` 目录**；迁移前先 `export` 一份 JSON 兜底。
+
+## 一、十二张表各管什么
+
+| 表 | 存什么 | 关键字段 | 为什么单独存 |
+|---|---|---|---|
+| `company` | 公司档案 | code, revenue_mix(JSON), **key_driver** | 把"单一最大利润驱动变量"钉在库里，后面所有指标围绕它 |
+| `document` | 资料全文 | doc_type, **channel**, evidence_level, content, content_hash | 带全文检索，避免重复导入；**渠道与等级随身携带**，取用时不必再判断可信度 |
+| `metric` | 时间序列 | (code, metric_key, period, value) 唯一 | 长表结构，任何指标都能加，不需要改表 |
+| `event` | 事件与叙事 | event_type, impact, **verified**, verify_due | 事件与"是否被验证"分开存，能算出验证进度 |
+| `thesis` | 核心论点 | statement, status, confidence | 论点独立于事件，能被反复检验 |
+| `thesis_check` | 论点的验证记录 | result, evidence | 保留"当时的判断 + 当时看到什么"，防止事后合理化 |
+| `tracking` | 跟踪指标台账 | threshold, freq, last_value, breached | 结论落地成可监控的东西 |
+| `chain` | 预期链主表 | **premise**（原始叙事原话）, target_metric, target_date, status | 原话是复盘"当初怎么想"的唯一凭据，不许改写 |
+| `chain_node` | 链条每一跳 | seq, kind, value, unit, source, level, lag_months, risk | 把叙事摊成可审计的换算步骤；缺哪跳能被程序查出来 |
+| `chain_check` | 链验证记录 | node_seq, verdict, evidence, **next_check** | 每条挂复检时点，到期自动进 `pending` |
+| `report` | 报告归档 | **version, prev_id, verdict, changed_why, doc_seen_id, event_seen_id** | 多版串成序列；水位记录本版归档时已看过哪些资料，用于精确切分"本版新增了什么" |
+| `report_snapshot` | 归档时的世界状态 | kind, ref_key, status, num, text, extra | 库里数据会被覆盖，不快照就重建不出"当时我看到的是什么" |
+
+`document` 与 `metric` 的区别：**文本进 document，数字进 metric。** 数字不进 document，否则无法算趋势；文本不进 metric，否则检索不到。
+
+`report` 与 `report_snapshot` 的区别：**report 存结论，snapshot 存依据。** 结论是一句话，依据是几十条状态。没有后者，两版之间的差异就无从计算。
+
+## 二、标准工作流（每次分析都照这个顺序）
+
+### Step 1 开局先查库，不要先联网
+
+```bash
+S=scripts/prospect_db.py
+
+python3 $S profile --code 000629        # 公司档案：主营构成、核心驱动变量
+python3 $S reports --code 000629        # 上次的结论档位（Ⅰ/Ⅱ/Ⅲ/Ⅳ）
+python3 $S theses  --code 000629        # 上次的论点与状态
+python3 $S pending                      # 待验证事件 + 未收敛论点 + 越界指标
+python3 $S metrics --code 000629        # 已有哪些指标序列
+```
+
+`pending` 是每次分析的起点：**上次说了什么、哪些还没兑现、哪些已经越界。** 这一步能避免重复劳动，也能防止前后判断自相矛盾。
+
+### Step 2 存量不足才联网补，补完立刻入库
+
+```bash
+# 日常随手存：链接（自动抓正文/标题/日期/类型/标签/数值）
+python3 $S ingest --code 000629 --url "https://..."
+# 本地文件：docx/doc/pdf/pptx/ppt/xlsx/xls/md/txt/csv/html/rtf
+python3 $S ingest --code 000629 --path ~/Downloads/年报.pdf --type annual_report
+# 截图：视觉读取后存，原图路径一并记下
+python3 $S ingest --code 000629 --text "截图文字" --origin ~/截图.png --type snapshot
+# 目录批量
+python3 $S ingest-dir --code 000629 --dir ~/资料/钒钛 --recursive
+
+# 数字
+python3 $S put-metric --code 000629 --key v2o5_price --period 2026-10-30 \
+  --value 7.95 --unit 万元/吨 --source Mysteel --level B
+```
+
+`ingest` 会自动做六件事：抓正文、定标题、判类型、提日期、打标签、**列出文中数值并给出 put-metric 的现成命令**。重复正文按哈希跳过，不会重复入库。
+
+**入库纪律**：
+- `--level` 必填，A=公告原文 / B=官方或协会数据 / C=媒体研报 / D=推断；
+- 所有数字带 `--source`，否则三个月后无法回溯口径；
+- `period` 格式统一：年 `2026`、季 `2026Q3`、日 `2026-10-30`。**格式不统一，序列就排不出序。**
+
+常用 `metric_key` 命名（保持稳定，不要每次换名）：
+
+```
+价格类   v2o5_price  tio2_price  titanium_slag_price  spread_v2o5
+产销量   output_q  sales_q  inventory_days  utilization
+财务     revenue_y  revenue_q  net_profit_y  net_profit_q
+         gross_margin_q  net_margin_q  ocf  capex  roe  roic  net_cash_ratio
+估值     pe_ttm  pb  market_cap  ev
+筹码     shareholder_count  margin_balance  inst_holding
+需求     export_vol  order_backlog  bidding_amount
+```
+
+### Step 3 把叙事拆成可验证的论点
+
+```bash
+# 登记论点（一个论点 = 一句可证伪的话）
+python3 $S add-thesis --code 000629 --key vfb_ramp --category model --confidence 30 \
+  --statement "钒电池电解液放量将在2027年成为可单独辨认的收入与利润来源"
+
+# 每次有新证据就记录，不动原文，只追加验证
+python3 $S check-thesis --id 1 --result falsifies --level A \
+  --evidence "2026Q3财报仍未单列电解液收入，合建线无盈利体现"
+
+# 看单个论点的完整验证历史
+python3 $S thesis-detail --id 1
+```
+
+`--result` 四选一：`supports`（支持）/ `weakens`（削弱）/ `falsifies`（证伪）/ `inconclusive`（无结论）。
+
+**规则：宁可记录"仍无结论"，也不要跳过验证。** 跳过验证的论点会在半年后变成一个自己都不记得来源的信念。
+
+### Step 4 事件与叙事的登记
+
+```bash
+python3 $S add-event --code 000629 --date 2026-10-30 --type narrative \
+  --title "月度钒产品出口量创历史新高（公司公众号）" \
+  --impact positive --verify-due 2026-12-31 --level B
+```
+
+`event_type` 建议取值：`capacity`（产能/达产）、`price`（价格/调价）、`policy`、`contract`（订单/中标）、`capital`（回购/增持/减持/融资）、`shareholder`（户数/持仓）、`governance`、`tech`（技术路线）、`narrative`（叙事/舆情）。
+
+带 `--verified` 表示已有财报或数据确认；不带则表示**待验证**，会出现在 `pending` 里。
+
+### Step 5 把结论落地成跟踪项
+
+```bash
+python3 $S track --code 000629 --key v2o5_price --freq 周 \
+  --why "钒产品约占四成收入，价格是最直接的利润杠杆" \
+  --source Mysteel --threshold "低于7万元/吨 → 钒业务转亏"
+```
+
+每个跟踪项必须有 `--why` 和 `--threshold`：**没有阈值的指标不是跟踪，是围观。**
+
+价格类指标后续用 `put-metric` 更新，`last_value/last_date` 会自动同步；确认越界时 `breach --on`。
+
+### Step 6 报告归档与版本
+
+```bash
+python3 $S save-report --code 600328 --path report/600328-中盐化工-商业前景.md \
+  --verdict Ⅲ --changed-why "2026年报披露，在建工程仅完成计划 12%" \
+  --conclusion "工期风险上升，成本方向仍成立"
+```
+
+归档时自动做三件事：记版本号与上一版 id、算报告文件指纹、**把当时的全库状态存成快照**。
+
+快照存六类：公司档案、每条论点的状态与置信度、链条元信息、每个链条跳的数值/等级/风险/内生标记、每个指标的最新值与期间、事件数量与最新日期。同时记 `doc_seen_id` / `event_seen_id` 两个水位——本版归档时已经看过哪些资料和事件。
+
+**为什么必须用 id 水位而不是日期区间**：同一家公司完全可能一天内跑三版，日期区间会全部重叠，"本版新增了什么"永远是 0。
+
+**为什么必须存快照**：`metric` 会追加新期、`thesis` 会被 `check-thesis` 原地改写 status/confidence、`chain_node.value` 会被覆盖。不存快照，三个月后打开库看到的是"新数据配旧结论"，而这个组合从未真实存在过。
+
+`--changed-why` 不能省。它是趋势归因的唯一凭据。
+
+```bash
+python3 $S reports --code 600328           # 全部版本（多版的会提示可比对）
+python3 $S report-show --id 3              # 某版当时的完整世界状态
+python3 $S report-diff --code 600328       # 最近两版：六节差异 + 归因判定
+python3 $S report-diff --from 1 --to 4     # 任意两版
+python3 $S report-trend --code 600328      # 全部版本串成轨迹
+python3 $S report-baseline --code 600328   # 给旧报告补基线快照（会标注"按当前库状态回填"）
+```
+
+多版比对的方法论（四种演进形态、归因四类、反模式）见 `references/12-report-versions.md`。
+
+### Step 7 把叙事摊成预期链
+
+```bash
+# 1) 建链：premise 必须是原话，不许改写
+python3 $S chain-add --code 000629 --key vfb_demand \
+  --premise "2025年装机2-3GW、用钒4万多吨、2027年需求高峰" \
+  --target v2o5_price --target-value 12 --target-unit "万元/吨" --target-date 2027-12-31
+
+# 2) 逐跳填数（六项必填：value/unit/source/level/lag/risk）
+python3 $S chain-node --chain vfb_demand --seq 2 --name "2025新增装机" \
+  --kind scale --value 4.45 --unit GWh --source "亚化咨询" --level B --lag 0 --risk 中
+
+# 3) 看诊断：缺跳、最弱跳、总时滞、验证进度
+python3 $S chain-show --code 000629
+```
+
+`kind` 取值与顺序：
+
+| kind | 含义 | 缺了会怎样 |
+|---|---|---|
+| driver | 驱动（政策/技术/项目） | 来源不明，可信度无从判断 |
+| scale | 规模（GW/GWh/万吨） | — |
+| coefficient | 单耗系数 | 无法从规模换算需求，第二跳就断 |
+| demand | 总需求 | — |
+| **supply** | **供给** | ⚠️ 只算需求不算供给，最高频错误，程序会报警 |
+| gap / price | 缺口、价格 | — |
+| **company** | **公司量价** | ⚠️ 从行业空间跳到"公司受益"，缺份额与价值占比换算 |
+| profit | 利润 | — |
+| valuation | 估值 | 不知道市场已定价多少，无法判断是否透支 |
+
+`chain-show` 会自动报四件事：**缺哪跳、最弱跳在哪、总时滞（= 叙事到收入确认的真空期）、验证进度**。总时滞 = 每跳 `lag_months` 累加，就是你必须等待、而资金先要承担的时间。
+
+## 三、资料归类：两条轴
+
+自己随手存的链接、截图、笔记，最容易变成一堆找不回来的碎片。所以入库时强制打两个维度：
+
+| 轴 | 字段 | 取值 | 判据 |
+|---|---|---|---|
+| 载体渠道 | `channel` | 公告 / 财报 / 监管官方 / 研报 / 行业数据 / 财经媒体 / **公众号** / **网站** / 社区 / **截图** / 笔记 / 文件 | 域名优先（mp.weixin→公众号，csrc/sse→监管官方，mysteel/qhrb→行业数据，xueqiu→社区），其次来源名与标题（"年报"→财报、"采购平台"→公告"），最后看文件后缀 |
+| 内容类型 | `doc_type` | annual_report / quarterly / announcement / policy / research / news / note / snapshot | 正文关键词 |
+
+**证据等级默认跟渠道走**：监管官方·公告·财报 → A；研报·行业数据 → B；公众号·财经媒体·网站·截图 → C；社区·笔记 → D。用 `--level` 可覆盖（比如公众号转载的公告原文，可手动标 A，但要在 `--summary` 里注明转载源）。
+
+**标签**：通用主题词表（产能/价格/库存/政策/成本/减值/招标/矿权…）+ 从公司档案（行业、主营、驱动变量、同业）抽词 + **从已入库标签学习**（同一标的反复出现的词优先）。所以标签会随资料积累而越来越准，不用手写。
+
+```bash
+$S browse --code 000629              # 渠道分布 + 每个渠道最近几条
+$S docs --code 000629 --channel 公众号   # 只看公众号
+$S reclassify --summary              # 规则升级后重算渠道与摘要
+```
+
+`reclassify` 只改归类与摘要，不动正文和等级，可以放心反复跑。
+
+## 四、素材包：写报告时一次抽干
+
+```bash
+$S pack --code 000629                        # 全部：资料(按渠道)+指标+事件+论点+链条
+$S pack --code 000629 --tag 价格 --out 价格素材.md
+$S pack --code 000629 --channel 公众号 --since 2026-01-01
+```
+
+输出是一份 Markdown 底板，五个部分：资料清单（按渠道分组，带摘要/标签/原文链接）→ 已登记指标（每个 key 取最近 6 期）→ 事件时间线 → 论点与最近 3 条验证记录 → 预期链（含内生性标记）。
+
+**用法**：写报告前先 `pack` 一遍，看清楚"哪些结论有 A 级支撑、哪些只有公众号"，再决定补什么资料。这一步能避免两个毛病：**用 C 级线索写结论**，以及**重复联网找已经存在库里的东西**。
+
+## 五、检索技巧
+
+```bash
+python3 $S search "电解液 达产" --code 000629     # 多个词是 AND
+python3 $S search "毛利率" --limit 20
+python3 $S search "钒电池" --debug               # 看 FTS 是否命中，或退化为 LIKE
+```
+
+- 中文用 **trigram 分词**，可直接按子串命中（如搜"电解液"能命中"电解液的电解液生产还没有达产"）。
+- 词长 <3 字符时自动退化为 LIKE 匹配。
+- 搜不到时先缩短关键词，再考虑是否资料没入库。
+
+## 六、维护
+
+```bash
+python3 $S stats                          # 各表条数 + 按标的统计
+python3 $S export --code 000629 --out 000629.json   # 导出备份/交接
+python3 $S init                           # 幂等，可随时跑；会检测并重建索引
+```
+
+`init` 是幂等的，可以放心反复执行；如果 FTS 索引因版本变化失效，会自动重建并回填。
+
+## 七、多标的并行
+
+同一个库可以放多只股票，用 `code` 区分。做横向比较时：
+
+```bash
+for c in 000629 002601 600096; do python3 $S theses --code $c; done
+```
+
+**横向比较的价值**：当某只股票的论点数、验证通过率、跟踪项越界数明显异于同类，往往就是预期差所在。

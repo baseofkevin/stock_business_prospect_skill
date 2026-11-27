@@ -1,0 +1,24 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---- 本地资料库（体积大、且多为第三方公告原文，不入版本库）----
+# 重新 clone 后是个空库，按需跑 collect.py / ingest 自己攒。
+data/prospect.db
+data/prospect.db-*
+data/*.bak
+data/*.bak-*
+data/pdf/
+
+# ---- 备份与临时产物 ----
+backup/
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+
+# ---- 报告的产出目录（报告属于某次研判，留在本地）----
+report/
