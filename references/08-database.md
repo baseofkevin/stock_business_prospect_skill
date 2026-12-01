@@ -127,7 +127,7 @@ python3 $S track --code 000629 --key v2o5_price --freq 周 \
 ### Step 6 报告归档与版本
 
 ```bash
-python3 $S save-report --code 600328 --path report/600328-中盐化工-商业前景.md \
+python3 $S save-report --code 600328 --path report/600328-中盐化工-商业前景.html \
   --verdict Ⅲ --changed-why "2026年报披露，在建工程仅完成计划 12%" \
   --conclusion "工期风险上升，成本方向仍成立"
 ```

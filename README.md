@@ -24,9 +24,13 @@ scripts/
   prospect_db.py            资料库：入库/检索/链条诊断/报告多版比对（约 3000 行，零依赖）
   collect.py                按需采集：公告、定期报告 PDF、行情价格
   discover.py               多渠道发现：公告全文检索、搜索引擎、公众号、RSS
+  report_html.py            报告渲染：Markdown 源 → 单文件 HTML（深色封面/结论卡/表格着色/目录）
 data/
   sources.toml              采集配置（公司段全部可选，只给代码也能跑）
   prospect.db               本地资料库（不入库，自己攒）
+report/
+  src/*.md                  写作源（Markdown）
+  *.html                    交付文件（渲染产物，样式的唯一实现）
 references/
   01-industry-cycle.md      行业周期位置
   02-moat-valuechain.md     护城河与价值链
@@ -40,8 +44,8 @@ references/
   10-chain-research-playbook.md  链条研究手册
   11-certainty-conditions.md  必然性四层与Ⅰ/Ⅱ/Ⅲ/Ⅳ 档位
   12-report-versions.md     多版报告的趋势研判
-assets/report_template.md   报告模板
-examples/                   完整示例（钒钛股份）
+assets/report_template.md   报告模板（只管章节骨架，样式在渲染器里）
+examples/                   完整示例（贵州茅台 600519，含渲染好的 HTML）
 ```
 
 ## 快速开始
@@ -73,10 +77,26 @@ python3 prospect_db.py gap --code 600328       # 空窗体检：上次跑到今�
 # 6. 链条诊断
 python3 prospect_db.py chain-show --code 600328   # 缺哪跳、最弱跳、总时滞、内生性冲突
 
-# 7. 报告归档与多版比对
-python3 prospect_db.py save-report --code 600328 --path report/xxx.md --verdict Ⅲ --changed-why "半年报低于预期"
+# 7. 写报告：先写 Markdown 源，再渲染成 HTML
+python3 report_html.py --md ../report/src/600328-中盐化工-商业前景.md   # → ../report/600328-….html
+
+# 8. 报告归档与多版比对
+python3 prospect_db.py save-report --code 600328 --path ../report/600328-中盐化工-商业前景.html --verdict Ⅲ --changed-why "半年报低于预期"
 python3 prospect_db.py report-trend --code 600328  # 多版轨迹：档位是否反复横跳、论点是否始终未变
 ```
+
+## 报告长什么样
+
+交付物是**单文件 HTML**（`report/<代码>-<简称>-商业前景.html`），不是 Markdown：断网能看、能转发、能直接打印成 PDF，样式不依赖任何外部资源。
+
+排版是渲染器根据内容语义自动给的，不需要手写 HTML：
+
+- 深色封面（公司名 + 代码 + 报告日期/数据截止/判断目的），结论档位做成贴在封面下沿的卡片，**结论与瓶颈条件永远在第一屏**；
+- 表格里 A/B/C/D/E 证据等级、已满足/未满足条件状态、Ⅰ/Ⅱ/Ⅲ/Ⅳ 档位自动上色成药丸——一眼能看出"哪条是 A 级、哪条没满足"；
+- 左侧目录随滚动高亮；窄屏自动收成单列，宽表横向滚动；
+- `【缺口】` 自动标红：**看不见缺口，就会把缺口当成结论**。
+
+Markdown 源保留在 `report/src/`，是为了改稿和 diff；样式只在 `scripts/report_html.py` 里实现一次。
 
 ## 两个设计选择，写在前面
 

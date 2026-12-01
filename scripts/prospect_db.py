@@ -1855,7 +1855,7 @@ def cmd_report_diff(args):
     ma, mb = _snap_map(conn, a["id"]), _snap_map(conn, b["id"])
     if not ma or not mb:
         die("其中一版没有快照（可能是旧版归档的），无法做结构化比对。"
-            "只做文本比对可直接 diff 两个 md 文件")
+            "只做文本比对可直接 diff 两个写作源（report/src/*.md）")
 
     days = _span_days(a["generated_at"], b["generated_at"])
     print(f"📊 报告 #{a['id']} → #{b['id']}｜{b['code']}")

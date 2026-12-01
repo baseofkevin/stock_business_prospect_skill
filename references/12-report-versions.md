@@ -29,7 +29,7 @@
 
 ```bash
 python3 scripts/prospect_db.py save-report --code 600328 \
-  --path report/600328-中盐化工-商业前景.md \
+  --path report/600328-中盐化工-商业前景.html \
   --verdict Ⅲ \
   --changed-why "2026年报披露，在建工程仅完成计划 12%" \
   --conclusion "工期风险上升，成本方向仍成立"
@@ -183,7 +183,7 @@ industry_turn         ○ 40   ⚠ 45   ✗ 15
 ```bash
 S=scripts/prospect_db.py
 
-$S save-report --code 600328 --path report/x.md --verdict Ⅲ \
+$S save-report --code 600328 --path report/600328-中盐化工-商业前景.html --verdict Ⅲ \
    --changed-why "2026年报披露" --conclusion "..."
 
 $S reports --code 600328            # 该司所有版本，看有没有多版
