@@ -37,14 +37,16 @@ PDF_DIR = os.path.join(ROOT, "data", "pdf")
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 TIMEOUT = 30
+SSL_INSECURE = False  # 仅 --insecure 显式开启；默认验证 TLS 证书
 
 
 # ---------------------------------------------------------------- http
 
 def _ctx():
     c = ssl.create_default_context()
-    c.check_hostname = False
-    c.verify_mode = ssl.CERT_NONE
+    if SSL_INSECURE:
+        c.check_hostname = False
+        c.verify_mode = ssl.CERT_NONE
     return c
 
 
@@ -367,7 +369,11 @@ def main():
     ap.add_argument("--only", help="ann / price，逗号分隔；默认全拉")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--list", action="store_true", help="看配置里有哪些公司")
+    ap.add_argument("--insecure", action="store_true",
+                    help="关闭 TLS 证书校验（仅用于本地排障，不建议长期使用）")
     args = ap.parse_args()
+    global SSL_INSECURE
+    SSL_INSECURE = args.insecure
 
     cfg, ok = load_config(args.config)
     if args.list:

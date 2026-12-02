@@ -65,7 +65,7 @@ python3 $S put-metric --code 000629 --key v2o5_price --period 2026-10-30 \
 `ingest` 会自动做六件事：抓正文、定标题、判类型、提日期、打标签、**列出文中数值并给出 put-metric 的现成命令**。重复正文按哈希跳过，不会重复入库。
 
 **入库纪律**：
-- `--level` 必填，A=公告原文 / B=官方或协会数据 / C=媒体研报 / D=推断；
+- `--level` 可不填，按类型/渠道自动判；A=公告原文 / B=官方或协会数据 / C=媒体研报 / D=推断 / E=无法溯源（可记录，但不得进入事实层或结论）；
 - 所有数字带 `--source`，否则三个月后无法回溯口径；
 - `period` 格式统一：年 `2026`、季 `2026Q3`、日 `2026-10-30`。**格式不统一，序列就排不出序。**
 
@@ -191,10 +191,10 @@ python3 $S chain-show --code 000629
 
 | 轴 | 字段 | 取值 | 判据 |
 |---|---|---|---|
-| 载体渠道 | `channel` | 公告 / 财报 / 监管官方 / 研报 / 行业数据 / 财经媒体 / **公众号** / **网站** / 社区 / **截图** / 笔记 / 文件 | 域名优先（mp.weixin→公众号，csrc/sse→监管官方，mysteel/qhrb→行业数据，xueqiu→社区），其次来源名与标题（"年报"→财报、"采购平台"→公告"），最后看文件后缀 |
+| 载体渠道 | `channel` | 公告 / 财报 / 监管/官方 / 研报 / 行业数据 / 财经媒体 / **公众号** / **网站** / 社区 / **截图** / 笔记 / 文件 | 域名优先（mp.weixin→公众号，csrc/sse→监管/官方，mysteel/qhrb→行业数据，xueqiu→社区），其次来源名与标题（"年报"→财报、"采购平台"→公告"），最后看文件后缀 |
 | 内容类型 | `doc_type` | annual_report / quarterly / announcement / policy / research / news / note / snapshot | 正文关键词 |
 
-**证据等级默认跟渠道走**：监管官方·公告·财报 → A；研报·行业数据 → B；公众号·财经媒体·网站·截图 → C；社区·笔记 → D。用 `--level` 可覆盖（比如公众号转载的公告原文，可手动标 A，但要在 `--summary` 里注明转载源）。
+**证据等级默认跟渠道走**：监管/官方·公告·财报 → A；研报·行业数据 → B；公众号·财经媒体·网站·截图 → C；社区·笔记 → D。用 `--level` 可覆盖（比如公众号转载的公告原文，可手动标 A，但要在 `--summary` 里注明转载源）。
 
 **标签**：通用主题词表（产能/价格/库存/政策/成本/减值/招标/矿权…）+ 从公司档案（行业、主营、驱动变量、同业）抽词 + **从已入库标签学习**（同一标的反复出现的词优先）。所以标签会随资料积累而越来越准，不用手写。
 
@@ -234,9 +234,13 @@ python3 $S search "钒电池" --debug               # 看 FTS 是否命中，或
 
 ```bash
 python3 $S stats                          # 各表条数 + 按标的统计
-python3 $S export --code 000629 --out 000629.json   # 导出备份/交接
-python3 $S init                           # 幂等，可随时跑；会检测并重建索引
+python3 $S export --code 000629 --out 000629.json   # 导出全部相关表（备份/交接）
+python3 $S import --in 000629.json                  # 从 JSON 恢复
+python3 $S doctor                                   # 自检：库写权限/FTS/pdftotext/配置
+python3 $S init                                     # 幂等，可随时跑；会检测并重建索引
 ```
+
+> `export` 会导出 company/document/metric/event/thesis/thesis_check/tracking/chain/chain_node/chain_check/report/report_snapshot；`import` 按主键覆盖恢复。
 
 `init` 是幂等的，可以放心反复执行；如果 FTS 索引因版本变化失效，会自动重建并回填。
 

@@ -26,6 +26,7 @@ import os
 import re
 import sys
 from datetime import datetime
+from urllib.parse import urlparse
 
 VERDICT = {
     "Ⅰ": ("已发生", 1),
@@ -41,6 +42,22 @@ STATUS_WORDS = ("已满足", "部分满足", "未满足", "无法判断", "部�
 # --------------------------------------------------------------------------
 # 行内标记
 # --------------------------------------------------------------------------
+def safe_url(url: str) -> str:
+    """Markdown 链接只允许 http/https，并做属性转义。
+
+    inline() 已经对整段文本做过一次 HTML 转义，这里先反转义再重新转义，
+    避免把 & 变成 &amp;amp;。
+    """
+    u = html.unescape(url or "").strip()
+    try:
+        scheme = urlparse(u).scheme.lower()
+    except Exception:
+        scheme = ""
+    if scheme not in ("http", "https"):
+        return "#"
+    return html.escape(u, quote=True)
+
+
 def inline(text: str) -> str:
     """转义 + 最小 Markdown 行内语法。
 
@@ -64,7 +81,8 @@ def inline(text: str) -> str:
     t = re.sub(r"`([^`]+)`", lambda m: keep(f"<code>{m.group(1)}</code>"), t)
     t = re.sub(r"\*\*(.+?)\*\*", lambda m: keep(f"<strong>{m.group(1)}</strong>"), t)
     t = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)",
-               lambda m: keep(f'<a href="{m.group(2)}">{m.group(1)}</a>'), t)
+               lambda m: keep(f'<a href="{safe_url(m.group(2))}" '
+                              f'rel="noopener noreferrer">{m.group(1)}</a>'), t)
     t = re.sub(r"(?<![\*w])\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", t)
 
     guard = 0

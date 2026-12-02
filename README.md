@@ -67,7 +67,7 @@ python3 discover.py --code 600328 --engine so,cninfo_ft
 
 # 4. 随手存：链接 / 文件 / 截图文字
 python3 prospect_db.py ingest --code 600328 --url "https://mp.weixin.qq.com/s/xxx"
-python3 prospect_db.py ingest --code 600328 --file ~/Downloads/某研报.pdf
+python3 prospect_db.py ingest --code 600328 --path ~/Downloads/某研报.pdf --type research
 
 # 5. 看存量、看缺什么
 python3 prospect_db.py browse --code 600328    # 渠道分布 + 证据等级分布
@@ -83,7 +83,14 @@ python3 report_html.py --md ../report/src/600328-中盐化工-商业前景.md   
 # 8. 报告归档与多版比对
 python3 prospect_db.py save-report --code 600328 --path ../report/600328-中盐化工-商业前景.html --verdict Ⅲ --changed-why "半年报低于预期"
 python3 prospect_db.py report-trend --code 600328  # 多版轨迹：档位是否反复横跳、论点是否始终未变
+
+# 9. 环境自检 / 备份恢复
+python3 prospect_db.py doctor
+python3 prospect_db.py export --code 600328 --out /tmp/600328.json
+python3 prospect_db.py import --in /tmp/600328.json
 ```
+
+> 所有命令均可把 `python3 prospect_db.py` 换成 `python3 scripts/prospect_db.py`，前提是当前目录为技能根目录。若从其他目录运行，请先 `cd <技能目录>` 或使用绝对路径。
 
 ## 报告长什么样
 
@@ -115,13 +122,21 @@ Markdown 源保留在 `report/src/`，是为了改稿和 diff；样式只在 `sc
 
 采集、计算、检索、比对全部是纯 Python，可无人值守跑。但**判断那一步不自动化**：证据定级、发现内生性冲突、顺着一个不起眼的参数反推出反证——这些没有规则可循，模板化之后会退化成套话。技能的作用是「开工前把料备齐、把缺的那一跳标出来」，判断留在报告里做。
 
+## 测试
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
 ## 依赖
 
-- Python 3.9+（`tomllib` 需要 3.11+，低版本请用 3.11 以上）
+- Python 3.11+（使用标准库 `tomllib` 读取采集配置；低版本会退回空配置）
 - 标准库即可运行；抽取 PDF 正文需要系统有 `pdftotext`（poppler-utils），没有则跳过 PDF 正文、保留原件路径
 
 ## 注意
 
+- 默认库固定在技能目录 `data/prospect.db`。如果技能安装在只读目录，请先 `python3 scripts/prospect_db.py doctor` 检查，或用 `--db` / `STOCK_PROSPECT_DB` 指向可写位置。
 - `data/prospect.db` 与 `data/pdf/` 不入版本库：体积大，且多为第三方公告原文。clone 后是空库，按需自己采。
 - 搜索引擎是弱依赖，同一 IP 连续请求会被拦。设计上「接口优先（巨潮/东财）、搜索兜底、手投永远可用」，任一渠道失效不中断整轮。
+- 网络抓取默认校验 TLS 证书；只有显式 `--insecure` 才关闭校验，仅用于排障。
 - 本项目是研究工具，不构成投资建议。

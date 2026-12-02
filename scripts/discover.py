@@ -145,15 +145,19 @@ def parse_rss(h, base):
     return out
 
 
-def search_cninfo_ft(query, per):
+def search_cninfo_ft(query, per, since_months=None):
     """巨潮全文检索：按关键词搜全市场公告。
 
     比搜索引擎可靠得多——它搜的是原始公告全文，返回的是 PDF 原件，
     而且能搜出**别人家**的公告：同行扩产、上游投产、客户招标，这些都不在目标公司的公告里。
     """
     import json
+    start = ""
+    if since_months:
+        start = (date.today() - timedelta(days=int(since_months) * 30)).isoformat()
     q = urllib.parse.urlencode({
-        "searchkey": query, "sdate": "", "edate": "", "isfulltext": "false",
+        "searchkey": query, "sdate": start, "edate": date.today().isoformat(),
+        "isfulltext": "false",
         "sortName": "pubdate", "sortType": "desc", "pageNum": 1})
     raw = C.http_post(f"http://www.cninfo.com.cn/new/fulltextSearch/full?{q}", {})
     js = json.loads(raw.decode("utf-8", "ignore"))
@@ -161,6 +165,9 @@ def search_cninfo_ft(query, per):
     for it in (js.get("announcements") or []):
         adj = it.get("adjunctUrl") or ""
         ts = it.get("announcementTime")
+        day = datetime.fromtimestamp(ts / 1000).strftime("%Y-%m-%d") if ts else None
+        if start and day and day < start:
+            continue
         title = _clean(it.get("announcementTitle") or "")
         m = re.match(r"^([^:：]{2,10})[:：]\s*(.+)$", title)
         if m and m.group(1) in m.group(2):
@@ -175,7 +182,7 @@ def search_cninfo_ft(query, per):
         disp = title if (sec and sec in title) else (f"{sec}：{title}" if sec else title)
         out.append({
             "title": disp,
-            "date": datetime.fromtimestamp(ts / 1000).strftime("%Y-%m-%d") if ts else None,
+            "date": day,
             "url": f"http://www.cninfo.com.cn/new/disclosure/detail?stockCode={it.get('secCode')}"
                    f"&announcementId={it.get('announcementId')}",
             "pdf": f"http://static.cninfo.com.cn/{adj}",
@@ -211,9 +218,9 @@ ENGINES = {
 }
 
 
-def fetch_engine(name, query, per, cookie=None):
+def fetch_engine(name, query, per, cookie=None, since_months=None):
     if name == "cninfo_ft":
-        return search_cninfo_ft(query, per)
+        return search_cninfo_ft(query, per, since_months=since_months)
     cfg = ENGINES[name]
     url = cfg["tpl"].format(q=urllib.parse.quote(query), n=per)
     h = C.http_get(url, referer=cfg["base"] + "/", cookie=cookie).decode("utf-8", "ignore")
@@ -362,7 +369,10 @@ def main():
     ap.add_argument("--cookie", help="临时给一个 Cookie（等价于配置里的 defaults.cookies.<引擎>）")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--engine-check", action="store_true", help="只测引擎连通性")
+    ap.add_argument("--insecure", action="store_true",
+                    help="关闭 TLS 证书校验（仅用于本地排障，不建议长期使用）")
     args = ap.parse_args()
+    C.SSL_INSECURE = args.insecure
 
     cfg, _ = C.load_config(args.config)
 
@@ -374,7 +384,7 @@ def main():
                 continue
             ck = (cfg.get("defaults", {}).get("cookies") or {}).get(name)
             try:
-                got = fetch_engine(name, "钒钛股份", 3, ck)
+                got = fetch_engine(name, "钒钛股份", 3, ck, since_months=18)
                 if got:
                     live.append(name)
                     print(f"  ✅ {name:<8} {len(got):>2} 条　{e['hint']}")
@@ -440,6 +450,14 @@ def main():
         engines = [e for e in engines if e != "cninfo_ft"]
         words = [c.get("name") or args.code] + list(c.get("aliases") or []) + \
                 list(c.get("keywords") or [])
+        # 显式 --query / --query-file 也要能用于巨潮；巨潮按短词搜，不按长句搜。
+        explicit = list(args.query or [])
+        if args.query_file and os.path.exists(args.query_file):
+            with open(args.query_file, encoding="utf-8") as fh:
+                explicit += [ln.strip() for ln in fh
+                             if ln.strip() and not ln.startswith("#")]
+        for q in explicit:
+            words += [w for w in re.split(r"[\s,，、;；/]+", q) if 2 <= len(w) <= 16]
         words = list(dict.fromkeys([w for w in words if w]))[:args.maxq]
         print(f"   巨潮全文检索：{'、'.join(words)}")
         seen_pdf = set()
@@ -449,7 +467,7 @@ def main():
             if args.sleep:
                 time.sleep(args.sleep)
             try:
-                hits = search_cninfo_ft(w, args.per)
+                hits = search_cninfo_ft(w, args.per, since_months=args.since_months)
             except Exception as ex:  # noqa: BLE001
                 print(f"   ⛔ cninfo_ft 「{w}」{type(ex).__name__}: {str(ex)[:30]}")
                 continue
@@ -481,7 +499,8 @@ def main():
                 if args.sleep:
                     time.sleep(args.sleep)
                 try:
-                    hits = fetch_engine(eng, q, args.per, cookies.get(eng) or args.cookie)
+                    hits = fetch_engine(eng, q, args.per, cookies.get(eng) or args.cookie,
+                                        since_months=args.since_months)
                     fails[eng] = 0
                 except Exception as ex:  # noqa: BLE001
                     fails[eng] = fails.get(eng, 0) + 1

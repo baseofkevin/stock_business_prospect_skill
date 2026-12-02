@@ -28,7 +28,7 @@ prospect_db.py — 股票商业前景分析的本地资料库（SQLite）
     python3 prospect_db.py check-thesis --id 1 --result falsified --evidence "2026Q3财报未单列电解液收入"
     python3 prospect_db.py theses --code 000629
     python3 prospect_db.py track --code 000629 --key v2o5_price --threshold "低于7万元/吨" --freq 周
-    python3 prospect_db.py save-report --code 000629 --path report.md --verdict B --score 72 \
+    python3 prospect_db.py save-report --code 000629 --path report.html --verdict Ⅲ \
         --conclusion "周期底部，成长未验证"
     python3 prospect_db.py stats
     python3 prospect_db.py export --code 000629 --out dump.json
@@ -170,7 +170,6 @@ CREATE TABLE IF NOT EXISTS report (
     code            TEXT,
     path            TEXT,
     verdict         TEXT,          -- 结论档位：Ⅰ已发生/Ⅱ条件基本齐备/Ⅲ条件不齐/Ⅳ逻辑不可能
-    score           REAL,
     conclusion      TEXT,
     generated_at    TEXT
 );
@@ -278,14 +277,42 @@ def today():
 
 
 def connect(db_path):
-    os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    """打开数据库。目录不可写时给出明确指引，而不是抛裸 traceback。"""
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+    except OSError as e:
+        raise SystemExit(
+            f"❌ 无法创建数据库目录：{os.path.dirname(os.path.abspath(db_path))}\n"
+            f"   原因：{e}\n"
+            "   请把技能目录复制到可写位置，或显式指定一个可写数据库：\n"
+            "     python3 scripts/prospect_db.py --db /path/to/prospect.db init\n"
+            "   也可设置环境变量 STOCK_PROSPECT_DB。"
+        ) from e
+    try:
+        conn = sqlite3.connect(db_path)
+    except sqlite3.OperationalError as e:
+        raise SystemExit(
+            f"❌ 无法打开数据库：{db_path}\n"
+            f"   原因：{e}\n"
+            "   请检查该路径是否可写，或用 --db / STOCK_PROSPECT_DB 指定其他位置。"
+        ) from e
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def init_db(conn, quiet=False):
-    conn.executescript(SCHEMA)
+    try:
+        conn.executescript(SCHEMA)
+    except sqlite3.OperationalError as e:
+        msg = str(e)
+        if "readonly" in msg.lower() or "unable to open database file" in msg.lower():
+            raise SystemExit(
+                "❌ 数据库不可写。默认库位于技能目录 data/prospect.db。\n"
+                "   请把技能目录置于可写位置，或用 --db / STOCK_PROSPECT_DB "
+                "指定一个可写数据库。\n"
+                f"   底层错误：{e}"
+            ) from e
+        raise
     # 若历史库的 FTS 表不是 trigram 分词（中文无法按子串命中），重建
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE name='document_fts'").fetchone()
@@ -644,8 +671,11 @@ class _HtmlText(HTMLParser):
         return "".join(out)
 
 
-def fetch_url(url, timeout=25):
-    """抓网页，返回 (标题, 正文, 最终URL)。证书异常时降级重试一次。"""
+def fetch_url(url, timeout=25, insecure=False):
+    """抓网页，返回 (标题, 正文, 最终URL)。
+
+    默认验证 TLS 证书；只有显式 insecure=True 才跳过校验。
+    """
     import gzip
     import ssl
     import urllib.request
@@ -666,15 +696,11 @@ def fetch_url(url, timeout=25):
                     pass
             return raw, resp.headers.get_content_charset(), resp.geturl()
 
-    try:
-        raw, charset, final = _get(None)
-    except Exception as e:
-        if "CERTIFICATE" not in str(e).upper():
-            raise
-        ctx = ssl.create_default_context()
+    ctx = ssl.create_default_context()
+    if insecure:
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        raw, charset, final = _get(ctx)
+    raw, charset, final = _get(ctx)
 
     for cs in [charset, "utf-8", "gb18030"]:
         if not cs:
@@ -806,7 +832,7 @@ def _domain(u):
 
 def classify_channel(url=None, path=None, origin=None, dtype=None, text=None,
                      source=None, title=None):
-    """判断这条资料的载体渠道：公众号 / 网站 / 财经媒体 / 研报 / 监管官方 / 行业数据 / 社区 / 截图 / 文件。
+    """判断这条资料的载体渠道：公众号 / 网站 / 财经媒体 / 研报 / 监管/官方 / 行业数据 / 社区 / 截图 / 文件。
     判据优先级：内容类型 → 域名 → 来源名/标题 → 文件特征。"""
     if dtype in ("annual_report", "quarterly"):
         return "财报"
@@ -950,7 +976,8 @@ def cmd_ingest(args):
     if args.url and not getattr(args, "no_fetch", False):
         print(f"🌐 抓取 {args.url}")
         try:
-            htitle, htext, final = fetch_url(args.url)
+            htitle, htext, final = fetch_url(
+                args.url, insecure=getattr(args, "insecure", False))
         except Exception as e:
             die(f"抓取失败：{type(e).__name__}: {e}")
         body = _clean_body(htext)
@@ -987,7 +1014,7 @@ def cmd_ingest(args):
 
     dtype = args.type if args.type and args.type != "auto" else guess_type(body, title)
     title = _clean_title(title)
-    channel = args.channel or classify_channel(url=args.url, path=args.path,
+    channel = getattr(args, "channel", None) or classify_channel(url=args.url, path=args.path,
                                               origin=args.origin, dtype=dtype,
                                               source=src, title=title)
     level = (args.level or _LEVEL_BY_TYPE.get(dtype)
@@ -1052,18 +1079,25 @@ def cmd_ingest_dir(args):
     print(f"📂 {args.dir}｜发现 {len(files)} 个可解析文件")
     if not files:
         return
+    failed = 0
     for fp in files:
         ns = argparse.Namespace(
             db=args.db, code=args.code, url=None, path=fp, text=None, origin=None,
             title=None, type=args.type, source=None, date=None, level=args.level,
-            tags=None, summary=None, quiet=True)
+            tags=None, summary=None, quiet=True,
+            channel=None, no_fetch=False, insecure=False)
         try:
             cmd_ingest(ns)
         except SystemExit:
+            failed += 1
             continue
         except Exception as e:  # noqa: BLE001
+            failed += 1
             print(f"   ❌ {os.path.basename(fp)}｜{type(e).__name__}: {e}")
-    print("\n完成。用 docs --code 看清单，用 tags 看主题分布，用 search 检索正文。")
+    print(f"\n完成：成功 {len(files) - failed} / {len(files)}。"
+          "用 docs --code 看清单，用 tags 看主题分布，用 search 检索正文。")
+    if failed:
+        raise SystemExit(1)
 
 
 def cmd_browse(args):
@@ -2232,26 +2266,87 @@ def cmd_stats(args):
     print_rows(rows, ["code", "docs", "metrics"])
 
 
+EXPORT_TABLES = (
+    "company", "document", "metric", "event", "thesis", "thesis_check",
+    "tracking", "chain", "chain_node", "chain_check", "report", "report_snapshot",
+)
+
+
 def cmd_export(args):
     conn = connect(args.db)
     init_db(conn, quiet=True)
-    p = [args.code] if args.code else []
-    where = " WHERE code=?" if args.code else ""
     data = {}
-    for tbl in ("company", "document", "metric", "event", "thesis", "tracking", "report"):
-        try:
-            data[tbl] = [dict(r) for r in conn.execute(f"SELECT * FROM {tbl}{where}", p)]
-        except sqlite3.OperationalError:
-            data[tbl] = []
-    if args.code:
-        ids = [t["id"] for t in data["thesis"]]
-        data["thesis_check"] = []
-        for i in ids:
-            data["thesis_check"] += [dict(r) for r in
-                                     conn.execute("SELECT * FROM thesis_check WHERE thesis_id=?", (i,))]
+    for tbl in EXPORT_TABLES:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})")}
+        if args.code and "code" in cols:
+            rows = conn.execute(f"SELECT * FROM {tbl} WHERE code=?", (args.code,))
+        elif args.code and tbl == "thesis_check":
+            rows = conn.execute(
+                "SELECT * FROM thesis_check WHERE thesis_id IN "
+                "(SELECT id FROM thesis WHERE code=?)", (args.code,))
+        elif args.code and tbl == "chain_check":
+            rows = conn.execute(
+                "SELECT * FROM chain_check WHERE chain_id IN "
+                "(SELECT id FROM chain WHERE code=?)", (args.code,))
+        else:
+            rows = conn.execute(f"SELECT * FROM {tbl}")
+        data[tbl] = [dict(r) for r in rows]
+    payload = {"schema_version": 2, "exported_at": now(), "data": data}
     with open(args.out, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2, default=str)
+        json.dump(payload, f, ensure_ascii=False, indent=2, default=str)
     print(f"✅ 已导出 {args.out}｜{sum(len(v) for v in data.values())} 条记录")
+
+
+def cmd_import(args):
+    """从 export 生成的 JSON 恢复数据；按主键覆盖，缺列兼容。"""
+    conn = connect(args.db)
+    init_db(conn, quiet=True)
+    with open(args.input, encoding="utf-8") as f:
+        payload = json.load(f)
+    data = payload.get("data", payload)
+    total = 0
+    for tbl in EXPORT_TABLES:
+        rows = data.get(tbl) or []
+        if not rows:
+            continue
+        db_cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})")}
+        for row in rows:
+            cols = [c for c in row if c in db_cols]
+            if not cols:
+                continue
+            ph = ",".join("?" for _ in cols)
+            conn.execute(
+                f"INSERT OR REPLACE INTO {tbl} ({','.join(cols)}) VALUES ({ph})",
+                [row[c] for c in cols],
+            )
+            total += 1
+    conn.commit()
+    print(f"✅ 已从 {args.input} 恢复 {total} 条记录")
+
+
+def cmd_doctor(args):
+    """环境自检：数据库、写权限、FTS、PDF 提取、配置文件。"""
+    import shutil
+    from pathlib import Path
+
+    print("🩺 stock-business-prospect 环境自检")
+    print(f"   Python：{sys.version.split()[0]}")
+    db = Path(args.db)
+    print(f"   数据库：{db}")
+    try:
+        conn = connect(str(db))
+        has_fts = init_db(conn, quiet=True)
+        n = conn.execute("SELECT COUNT(*) c FROM document").fetchone()["c"]
+        print(f"   ✅ 数据库可打开，document {n} 条，FTS5/trigram：{'可用' if has_fts else '不可用'}")
+    except SystemExit as e:
+        print(f"   ❌ {e}")
+        return 1
+    cfg = Path(args.config)
+    print(f"   {'✅' if cfg.exists() else '⚠️ '} 采集配置：{cfg}"
+          f"{'（存在）' if cfg.exists() else '（不存在，只走通用公告线）'}")
+    pdftotext = shutil.which("pdftotext")
+    print(f"   {'✅' if pdftotext else '⚠️ '} pdftotext：{pdftotext or '未安装，PDF 正文抽取将跳过'}")
+    return 0
 
 
 def cmd_company(args):
@@ -2680,6 +2775,8 @@ def cmd_gap(args):
 def build_parser():
     p = argparse.ArgumentParser(description="股票商业前景分析 · 本地资料库")
     p.add_argument("--db", default=DEFAULT_DB, help=f"数据库路径（默认 {DEFAULT_DB}）")
+    p.add_argument("--config", default=os.path.join(SKILL_DIR, "data", "sources.toml"),
+                   help="采集配置文件，供 doctor 检查")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("init", help="初始化数据库").set_defaults(func=cmd_init)
@@ -2711,7 +2808,7 @@ def build_parser():
     c.add_argument("--path")
     c.add_argument("--text", help="直接传入正文")
     c.add_argument("--summary")
-    c.add_argument("--level", choices=["A", "B", "C", "D"])
+    c.add_argument("--level", choices=["A", "B", "C", "D", "E"])
     c.set_defaults(func=cmd_add_doc)
 
     c = sub.add_parser("search", help="全文检索资料")
@@ -2728,7 +2825,7 @@ def build_parser():
     c.add_argument("--value", type=float, required=True)
     c.add_argument("--unit")
     c.add_argument("--source")
-    c.add_argument("--level", choices=["A", "B", "C", "D"])
+    c.add_argument("--level", choices=["A", "B", "C", "D", "E"])
     c.add_argument("--note")
     c.set_defaults(func=cmd_put_metric)
 
@@ -2752,7 +2849,7 @@ def build_parser():
     c.add_argument("--verified", action="store_true")
     c.add_argument("--verify-due", dest="verify_due")
     c.add_argument("--source")
-    c.add_argument("--level", choices=["A", "B", "C", "D"])
+    c.add_argument("--level", choices=["A", "B", "C", "D", "E"])
     c.set_defaults(func=cmd_add_event)
 
     c = sub.add_parser("events", help="查询事件")
@@ -2779,7 +2876,7 @@ def build_parser():
     c.add_argument("--date")
     c.add_argument("--status", choices=["unverified", "partially", "verified", "falsified"])
     c.add_argument("--confidence", type=int)
-    c.add_argument("--level", choices=["A", "B", "C", "D"])
+    c.add_argument("--level", choices=["A", "B", "C", "D", "E"])
     c.set_defaults(func=cmd_check_thesis)
 
     c = sub.add_parser("theses", help="列出论点")
@@ -2869,6 +2966,8 @@ def build_parser():
     c.add_argument("--summary")
     c.add_argument("--no-fetch", action="store_true", dest="no_fetch",
                    help="url 只作溯源记录，不抓网页（本地已有正文时用，如已下载的公告 PDF）")
+    c.add_argument("--insecure", action="store_true",
+                   help="抓网页时关闭 TLS 证书校验（仅排障用）")
     c.set_defaults(func=cmd_ingest)
 
     c = sub.add_parser("ingest-dir", help="批量导入目录（支持 docx/doc/pdf/pptx/ppt/xlsx/xls/md/txt/csv/html）")
@@ -2982,17 +3081,26 @@ def build_parser():
     c = sub.add_parser("stats", help="库内统计")
     c.set_defaults(func=cmd_stats)
 
-    c = sub.add_parser("export", help="导出为 JSON")
+    c = sub.add_parser("export", help="导出全部数据为 JSON（备份/交接）")
     c.add_argument("--code")
     c.add_argument("--out", required=True)
     c.set_defaults(func=cmd_export)
+
+    c = sub.add_parser("import", help="从 export 生成的 JSON 恢复数据")
+    c.add_argument("--in", dest="input", required=True, help="导出文件路径")
+    c.set_defaults(func=cmd_import)
+
+    c = sub.add_parser("doctor", help="环境自检：数据库写权限、FTS、pdftotext、配置")
+    c.set_defaults(func=cmd_doctor)
 
     return p
 
 
 def main():
     args = build_parser().parse_args()
-    args.func(args)
+    rc = args.func(args)
+    if isinstance(rc, int):
+        raise SystemExit(rc)
 
 
 if __name__ == "__main__":
