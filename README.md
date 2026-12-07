@@ -22,9 +22,11 @@
 SKILL.md                    技能主线（四问穿透 + 预期—验证—定价）
 scripts/
   prospect_db.py            资料库：入库/检索/链条诊断/报告多版比对（约 3000 行，零依赖）
-  collect.py                按需采集：公告、定期报告 PDF、行情价格
+  net_fetch.py              统一联网层：按 host 节流 / 瞬态重试 / source_health 落库
+  collect.py                按需采集：公告、定期报告、调研纪要、问询函、财务三表、一致预期、行情价格
   discover.py               多渠道发现：公告全文检索、搜索引擎、公众号、RSS
   report_html.py            报告渲染：Markdown 源 → 单文件 HTML（深色封面/结论卡/表格着色/目录）
+  report_lint.py            报告自检：结论/瓶颈/反证数/引用可追溯/裸数字/条件一致性
 data/
   sources.toml              采集配置（公司段全部可选，只给代码也能跑）
   prospect.db               本地资料库（不入库，自己攒）
@@ -44,6 +46,7 @@ references/
   10-chain-research-playbook.md  链条研究手册
   11-certainty-conditions.md  必然性四层与Ⅰ/Ⅱ/Ⅲ/Ⅳ 档位
   12-report-versions.md     多版报告的趋势研判
+  13-base-rates.md          基率与参照类：外部视角与失败者基率
 assets/report_template.md   报告模板（只管章节骨架，样式在渲染器里）
 examples/                   完整示例（贵州茅台 600519，含渲染好的 HTML）
 ```
@@ -57,9 +60,12 @@ cd scripts
 python3 prospect_db.py init
 python3 prospect_db.py company --code 600328 --name 中盐化工
 
-# 2. 按需采集（公告全文 / 定期报告 PDF / 期货价格）
+# 2. 按需采集（公告全文 / 定期报告 PDF / 调研纪要 / 问询函 / 期货价格）
 python3 collect.py --code 600328 --dry-run     # 先看会拉什么
 python3 collect.py --code 600328
+# 两条 A 级免费线（巨潮，无需 token）：调研纪要 / 问询函及回复
+python3 collect.py --code 600328 --only research --since 2026-01-01
+python3 collect.py --code 600328 --only inquiry  --since 2025-01-01
 
 # 3. 多渠道补料（先体检哪个渠道今天通）
 python3 discover.py --engine-check
@@ -70,27 +76,76 @@ python3 prospect_db.py ingest --code 600328 --url "https://mp.weixin.qq.com/s/xx
 python3 prospect_db.py ingest --code 600328 --path ~/Downloads/某研报.pdf --type research
 
 # 5. 看存量、看缺什么
+python3 prospect_db.py index                   # 全库总览：档位/空窗/未满足/越界/到期复检
+python3 prospect_db.py index --json            # 给 agent 的稳定 JSON
+python3 prospect_db.py pending --json          # 待办清单的稳定 JSON
 python3 prospect_db.py browse --code 600328    # 渠道分布 + 证据等级分布
 python3 prospect_db.py pack --code 600328      # 抽成素材包，写报告前先读这个
 python3 prospect_db.py gap --code 600328       # 空窗体检：上次跑到今天，该补什么
 
+# 5b. 财务体检（东财 F10 年报三表，免费；自动抽取为 B 级）
+python3 collect.py --code 600328 --only finance --fin-years 6
+python3 prospect_db.py check-fin --code 600328 --years 5
+
+# 5b2. 一致预期（C 级，只用于反推）
+python3 collect.py --code 600328 --only consensus --consensus-years 4
+
+# 采集排障：看每个源最近成功/失败、连续失败、平均延迟
+python3 prospect_db.py source-health
+
+# 5c. 交叉验证：多源指标偏差 / 疑似重复资料 / 报告引用
+python3 prospect_db.py verify --code 600328
+
+# 5d. 基率：同类事情成了几次（找不到就写「未取得失败者基率」）
+python3 prospect_db.py base-rate-add --scope 纯碱扩产 \
+  --statement "同类纯碱扩产项目 3 年内达产的比例" \
+  --sample-n 24 --rate 41.7 --period 2010-2025 --source "协会" --level B --code 600328
+python3 prospect_db.py base-rate-list --code 600328
+
+# 5e. 隐含预期反推：市值要求多少净利/销量/行业占比
+python3 prospect_db.py implied --code 600328 \
+  --unit-profit 0.35 --consumption 1.2 --industry-demand 300
+
+# 5f. 三档情景（只做区间，概率合计 100%，标「未校准主观概率」）
+python3 prospect_db.py scenario-add --code 600328 --kind 悲观 \
+  --trigger "纯碱价格跌破成本线，收入连续两季负增长" --profit 1.0 --pe 10 --prob 30
+python3 prospect_db.py scenario-add --code 600328 --kind 中性 \
+  --trigger "价格企稳，收入个位数增长" --profit 2.5 --pe 18 --prob 50
+python3 prospect_db.py scenario-add --code 600328 --kind 乐观 \
+  --trigger "下游需求超预期，毛利率修复" --profit 4.0 --pe 28 --prob 20
+python3 prospect_db.py scenario-list --code 600328
+
 # 6. 链条诊断
 python3 prospect_db.py chain-show --code 600328   # 缺哪跳、最弱跳、总时滞、内生性冲突
 
-# 7. 写报告：先写 Markdown 源，再渲染成 HTML
+# 7. 必要条件与反证：报告里最核心的两张表，必须进库才能跨版本追问
+python3 prospect_db.py cond-add --code 600328 --exp natron_transform --seq 1 \
+  --statement "2028 年前天然碱产能达产 500 万吨" --category 供给 \
+  --status 未满足 --evidence 421,425 --due 2028-04-30
+python3 prospect_db.py cond-set --id 1 --status 部分满足 --evidence 439 --note "一期投产"
+python3 prospect_db.py cond-gap --code 600328      # 只列挡路的条件
+python3 prospect_db.py falsifier-add --code 600328 --exp natron_transform \
+  --statement "2027Q2 纯碱价格跌破 1100 元/吨" --metric-key soda_ash_futures \
+  --op 跌破 --threshold 1100 --unit 元/吨 --due 2027-04-30
+
+# 8. 写报告：先自检，再渲染
+python3 report_lint.py --md ../report/src/600328-中盐化工-商业前景.md
 python3 report_html.py --md ../report/src/600328-中盐化工-商业前景.md   # → ../report/600328-….html
 
-# 8. 报告归档与多版比对
+# 9. 报告归档与多版比对（归档会快照论点、条件、链条、指标）
 python3 prospect_db.py save-report --code 600328 --path ../report/600328-中盐化工-商业前景.html --verdict Ⅲ --changed-why "半年报低于预期"
-python3 prospect_db.py report-trend --code 600328  # 多版轨迹：档位是否反复横跳、论点是否始终未变
+python3 prospect_db.py report-diff --code 600328   # 条件/论点/链条/指标逐项比，并做归因
+python3 prospect_db.py report-trend --code 600328  # 多版轨迹：档位是否反复横跳、条件是否一直没补
 
-# 9. 环境自检 / 备份恢复
+# 10. 环境自检 / 备份恢复
 python3 prospect_db.py doctor
 python3 prospect_db.py export --code 600328 --out /tmp/600328.json
 python3 prospect_db.py import --in /tmp/600328.json
 ```
 
-> 所有命令均可把 `python3 prospect_db.py` 换成 `python3 scripts/prospect_db.py`，前提是当前目录为技能根目录。若从其他目录运行，请先 `cd <技能目录>` 或使用绝对路径。
+> 所有命令均可把 `python3 prospect_db.py` 换成 `python3 scripts/prospect_db.py`，前提是当前目录为技能根目录。若从其他目录运行，请先 `cd <技能目录>` 或使用绝对路径。`report_html.py` / `report_lint.py` 是独立脚本（不在 `prospect_db.py` 的子命令里）。
+>
+> 新增的 `cond-*` / `falsifier-*` 是「必要条件」与「反证」的台账：**只有进库，`report-diff` 才能回答"上次缺的那条补上了吗"**；只写在报告里的条件，下一版就会丢。`report_lint.py` 会在归档前检查结论段、瓶颈条件、反证条数、引用是否可追溯、裸数字，以及报告条件与库是否一致。
 
 ## 报告长什么样
 
@@ -139,4 +194,6 @@ python3 -m unittest discover -s tests -v
 - `data/prospect.db` 与 `data/pdf/` 不入版本库：体积大，且多为第三方公告原文。clone 后是空库，按需自己采。
 - 搜索引擎是弱依赖，同一 IP 连续请求会被拦。设计上「接口优先（巨潮/东财）、搜索兜底、手投永远可用」，任一渠道失效不中断整轮。
 - 网络抓取默认校验 TLS 证书；只有显式 `--insecure` 才关闭校验，仅用于排障。
+- 查询类只读命令支持 `--json`（`index / pending / gap / profile / browse / docs / search / series / metrics / theses / cond-list / reports / report-show / source-health` 等），分析型命令（`check-fin / verify / implied / report-diff / report-trend / report-baseline / pack`）保留人读输出。
+- 所有联网请求走 `scripts/net_fetch.py`：同一 host 默认至少间隔 0.4 秒（巨潮 0.6、东财研报 0.6），429/5xx/超时按指数退避重试 2 次；每次结果写 `source_health`。可用 `collect.py --min-interval 0.8 --retries 3` 调慢/调稳，`--no-health` 关闭健康落库。失败先看 `prospect_db.py source-health`，不要靠重跑猜。
 - 本项目是研究工具，不构成投资建议。

@@ -36,7 +36,8 @@ from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import prospect_db as P  # noqa: E402
-import collect as C  # noqa: E402
+import collect as C
+import net_fetch as N  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -159,7 +160,8 @@ def search_cninfo_ft(query, per, since_months=None):
         "searchkey": query, "sdate": start, "edate": date.today().isoformat(),
         "isfulltext": "false",
         "sortName": "pubdate", "sortType": "desc", "pageNum": 1})
-    raw = C.http_post(f"http://www.cninfo.com.cn/new/fulltextSearch/full?{q}", {})
+    raw = C.http_post(f"http://www.cninfo.com.cn/new/fulltextSearch/full?{q}", {},
+                      source="巨潮全文检索")
     js = json.loads(raw.decode("utf-8", "ignore"))
     out = []
     for it in (js.get("announcements") or []):
@@ -223,7 +225,8 @@ def fetch_engine(name, query, per, cookie=None, since_months=None):
         return search_cninfo_ft(query, per, since_months=since_months)
     cfg = ENGINES[name]
     url = cfg["tpl"].format(q=urllib.parse.quote(query), n=per)
-    h = C.http_get(url, referer=cfg["base"] + "/", cookie=cookie).decode("utf-8", "ignore")
+    h = C.http_get(url, referer=cfg["base"] + "/", cookie=cookie,
+                   source=f"搜索引擎:{name}").decode("utf-8", "ignore")
     hits = cfg["parse"](h, cfg["base"])[:per]
     if not hits and (len(h) < 5000 or re.search(
             r"验证码|antispider|安全验证|请输入验证|访问过于频繁|请开启JavaScript", h, re.I)):
@@ -296,12 +299,10 @@ def resolve(u):
     if not any(b in u for b in ("/link?", "so.com/link", "sogou.com/link")):
         return u
     try:
-        import urllib.request
-        req = urllib.request.Request(u, headers={
-            "User-Agent": C.UA, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        r = N.fetch(u, timeout=12, source="搜索引擎跳转", headers={
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
             "Referer": "https://www.so.com/"})
-        with urllib.request.urlopen(req, timeout=12, context=C._ctx()) as r:
-            final, body = r.geturl() or u, r.read(6000).decode("utf-8", "ignore")
+        final, body = r.final_url or u, r.body[:6000].decode("utf-8", "ignore")
         if final != u and "/link?" not in final:
             return final
         # 有些跳转页不走 302，而是 JS / meta 跳
@@ -372,7 +373,7 @@ def main():
     ap.add_argument("--insecure", action="store_true",
                     help="关闭 TLS 证书校验（仅用于本地排障，不建议长期使用）")
     args = ap.parse_args()
-    C.SSL_INSECURE = args.insecure
+    N.configure(insecure=args.insecure)
 
     cfg, _ = C.load_config(args.config)
 
@@ -404,6 +405,7 @@ def main():
 
     conn = P.connect(args.db)
     P.init_db(conn, quiet=True)
+    N.configure(conn=conn, insecure=args.insecure)
     c = C.company_cfg(cfg, args.code)
     cookies = (cfg.get("defaults", {}) or {}).get("cookies") or {}
 
@@ -422,7 +424,7 @@ def main():
     # ② RSS
     for f in (args.feed or []):
         try:
-            h = C.http_get(f).decode("utf-8", "ignore")
+            h = C.http_get(f, source="RSS").decode("utf-8", "ignore")
             items = parse_rss(h, f)
         except Exception as ex:  # noqa: BLE001
             print(f"   ⚠️  feed 失败 {f[:50]}：{type(ex).__name__}")

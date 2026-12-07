@@ -3,8 +3,10 @@
 # 三条规矩：
 #   1. 全都可以不写。只给代码也能跑（公告/定期报告线按代码就能定位），缺哪项跳过哪项。
 #   2. 新公司没有配置时，默认走「东财公告 + 巨潮定期报告」两条通用线，任何 A 股都成立。
+#      调研纪要与问询函不必写进配置：用 --only research / inquiry 即可（巨潮免费、无 token）。
+#      财务三表用 --only finance（东财 F10，免费、无 token），写入 B 级指标供 check-fin 用。
 #   3. 加一个源 = 加一段 kind；kind 只有下面这几种，选一个填参数即可。
-#        公告类：em_ann / cninfo_ann / cninfo_rep
+#        公告类：em_ann / cninfo_ann / cninfo_rep / cninfo_research / cninfo_inquiry
 #        价格类：sina_futures / em_quote / page_regex
 #
 # 窗口不写就用 defaults。

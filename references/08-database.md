@@ -8,17 +8,24 @@
 
 > 放在技能目录内意味着：拷走整个技能文件夹 = 拷走全部资料与判断历史。代价是**升级技能时不要覆盖 `data/` 目录**；迁移前先 `export` 一份 JSON 兜底。
 
-## 一、十二张表各管什么
+## 一、十九张表各管什么
 
 | 表 | 存什么 | 关键字段 | 为什么单独存 |
 |---|---|---|---|
 | `company` | 公司档案 | code, revenue_mix(JSON), **key_driver** | 把"单一最大利润驱动变量"钉在库里，后面所有指标围绕它 |
 | `document` | 资料全文 | doc_type, **channel**, evidence_level, content, content_hash | 带全文检索，避免重复导入；**渠道与等级随身携带**，取用时不必再判断可信度 |
-| `metric` | 时间序列 | (code, metric_key, period, value) 唯一 | 长表结构，任何指标都能加，不需要改表 |
+| `metric` | 时间序列主值 | (code, metric_key, period) 唯一；**basis** 记口径 | 长表结构，任何指标都能加，不需要改表 |
+| `metric_obs` | 同一指标的多源观测 | (code, metric_key, period, **source, basis**) 唯一 | 主值只能留一个，但"谁说过什么"必须都留着，否则交叉验证无从谈起；`put-metric` 双写，旧库自动回填 |
 | `event` | 事件与叙事 | event_type, impact, **verified**, verify_due | 事件与"是否被验证"分开存，能算出验证进度 |
 | `thesis` | 核心论点 | statement, status, confidence | 论点独立于事件，能被反复检验 |
 | `thesis_check` | 论点的验证记录 | result, evidence | 保留"当时的判断 + 当时看到什么"，防止事后合理化 |
 | `tracking` | 跟踪指标台账 | threshold, freq, last_value, breached | 结论落地成可监控的东西 |
+| `condition` | 必要条件台账 | exp_key, seq, statement, **status**, category, level, controllable, due_date | 报告里最核心的一张表；不进库就无法跨版本追问"上次缺的那条补上了吗" |
+| `condition_check` | 条件状态迁移 | from_status, to_status, evidence_ids | 只追加不覆盖，保留"什么时候因为什么改了状态" |
+| `falsifier` | 反证台账 | exp_key, metric_key, op, threshold, due_date, triggered | 把"若 X 出现则预期不成立"变成可监控命题，与 `track`/`breach` 联动 |
+| `base_rate` | 参照类基率 | **scope, statement, sample_n, rate, period**, source, level, code | 没有它，「这次不一样」就没有成本；行业级不绑公司，`code` 可空 |
+| `scenario` | 情景与主观概率 | **kind, trigger, profit, pe, value**, probability, probability_note | 只做区间，不合成总分；概率必须标「未校准主观概率」，合计 100% |
+| `source_health` | 采集源健康 | source, host, **ok, consecutive_fail**, total_ok/fail, last_ok_at, avg_ms | 不是研究数据，是排障数据；网络层的成功/失败不能混进证据等级 |
 | `chain` | 预期链主表 | **premise**（原始叙事原话）, target_metric, target_date, status | 原话是复盘"当初怎么想"的唯一凭据，不许改写 |
 | `chain_node` | 链条每一跳 | seq, kind, value, unit, source, level, lag_months, risk | 把叙事摊成可审计的换算步骤；缺哪跳能被程序查出来 |
 | `chain_check` | 链验证记录 | node_seq, verdict, evidence, **next_check** | 每条挂复检时点，到期自动进 `pending` |
@@ -36,10 +43,13 @@
 ```bash
 S=scripts/prospect_db.py
 
+python3 $S index                        # 全库总览：档位/空窗/未满足/越界/到期复检
+python3 $S index --json                 # 同一份数据的稳定 JSON（agent 用）
 python3 $S profile --code 000629        # 公司档案：主营构成、核心驱动变量
 python3 $S reports --code 000629        # 上次的结论档位（Ⅰ/Ⅱ/Ⅲ/Ⅳ）
 python3 $S theses  --code 000629        # 上次的论点与状态
 python3 $S pending                      # 待验证事件 + 未收敛论点 + 越界指标
+python3 $S pending --json               # 同一份数据的稳定 JSON
 python3 $S metrics --code 000629        # 已有哪些指标序列
 ```
 
@@ -112,7 +122,98 @@ python3 $S add-event --code 000629 --date 2026-10-30 --type narrative \
 
 带 `--verified` 表示已有财报或数据确认；不带则表示**待验证**，会出现在 `pending` 里。
 
-### Step 5 把结论落地成跟踪项
+### Step 5 把必要条件与反证写进库
+
+报告模板里「必要条件清单」与「反证清单」是全文最重要的两张表。只写在 Markdown 里，换一版就无法回答"上次缺的第 3 条补上了吗"；所以必须进库。
+
+```bash
+# 登记条件：陈述必须可检验（含数字/日期/可观测动词），否则会被拒绝
+python3 $S cond-add --code 000629 --exp vfb_demand --seq 1 \
+  --statement "2027 年前钒液流新增装机年复合 >30%" --category 需求 \
+  --status 未满足 --evidence 421,425 --due 2027-04-30
+
+# 状态更新：只追加迁移记录，不覆盖历史
+python3 $S cond-set --id 3 --status 部分满足 --evidence 439 --note "半年报首次单列"
+
+# 看缺口：未满足 / 无法判断 / 已过检验时点
+python3 $S cond-gap --code 000629
+python3 $S cond-list --code 000629
+
+# 反证：指标 + 方向 + 阈值 + 最晚检验时点
+python3 $S falsifier-add --code 000629 --exp vfb_demand \
+  --statement "2027Q1 钒电池新增装机低于 1GWh" --metric-key vfb_install \
+  --op 低于 --threshold 1 --unit GWh --due 2027-04-30
+python3 $S falsifier-check --id 1 --on --evidence 512   # 人工判定触发
+python3 $S falsifier-list --code 000629 --all
+```
+
+条件状态只有四值：**已满足 / 部分满足 / 未满足 / 无法判断**。`--evidence` 给 document id，等级默认取所引证据里最弱的一条（宁可保守）；`--controllable/--not-controllable` 标记是否公司可控——瓶颈通常落在"不可控 + 时点最晚"那一条上。
+
+`track` 的指标越界（`breach --on`）时，会列出挂着同一指标的未触发反证；再逐条 `falsifier-check`，不要只看指标不看结论。
+
+### Step 5.5 财务体检（可选，但写 Step 4 前建议先跑）
+
+```bash
+python3 scripts/collect.py --code 600328 --only finance --fin-years 6
+python3 $S check-fin --code 600328 --years 5
+```
+
+指标写在 `metric` 表，`metric_key` 固定为 revenue / operating_cost / gross_profit / gross_margin / net_profit / net_margin / deduct_net_profit / ocf / capex / fcf / receivables / inventory / total_assets / total_liabilities / equity / depreciation，`period` 为 `YYYY-12-31`，`source=东财F10`、`evidence_level=B`。默认不覆盖已有 A 级或手工值；要覆盖加 `--force`。`check-fin` 只读这些指标，缺什么就报 `【缺口】`，不会自己编。
+
+### Step 5.6 交叉验证（写结论前跑）
+
+```bash
+python3 $S verify --code 600328
+python3 $S verify --code 600328 --md report/src/600328-中盐化工-商业前景.md
+```
+
+`metric_obs` 存同一指标的多源观测；`verify` 按 `(metric_key, period, basis)` 聚合，默认 >10% 报「偏差」、>50% 报「冲突」、单位不一致报「单位冲突」。它只提示，不自动改 `metric.evidence_level`；建议动作写在 `references/06-evidence-standards.md`。
+
+`put-metric` 新增两个参数：`--basis`（含税/不含税、合并/母公司、并网/中标）和 `--doc`（来源资料 id）。口径不同的两条观测不会被硬比，`verify` 会单独提示。
+
+### Step 5.7 基率对照
+
+```bash
+python3 $S base-rate-add --scope 纯碱扩产 \
+  --statement "同类纯碱扩产项目 3 年内达产的比例" \
+  --sample-n 24 --rate 41.7 --period 2010-2025 \
+  --source "中国纯碱工业协会" --level B --code 600328
+python3 $S base-rate-list --code 600328
+```
+
+`base_rate` 可以绑 `code`，也可以留空做行业级；`base-rate-list --code` 会把行业级一起带出来。成功率按 0–100 存，样本数必须 > 0，来源资料 id 会校验存在。方法见 `references/13-base-rates.md`。
+
+归档报告时，当前标的相关的基率会作为 `report_snapshot.kind='base_rate'` 一并快照——否则三个月后基率被删改，就无法回答“当时报告引的是哪条基率”。
+
+### Step 5.8 情景与概率
+
+```bash
+python3 $S scenario-add --code 600328 --kind 悲观 \
+  --trigger "纯碱价格跌破成本线，收入连续两季负增长" \
+  --profit 1.0 --pe 10 --prob 30
+python3 $S scenario-add --code 600328 --kind 中性 --trigger "..." --profit 2.5 --pe 18 --prob 50
+python3 $S scenario-add --code 600328 --kind 乐观 --trigger "..." --profit 4.0 --pe 28 --prob 20
+python3 $S scenario-list --code 600328
+```
+
+`scenario` 每 (code, kind) 一条，重复登记会覆盖同一档；`value = profit × pe` 自动算。`scenario-list` 输出区间与概率合计，不等于 100% 会警告。归档时情景也会进 `report_snapshot`，复盘时能看到“当时三档假设是什么”。
+
+### Step 5.9 采集源健康（排障，不是研究步骤）
+
+```bash
+python3 $S source-health
+python3 $S source-health --json
+```
+
+每个来源一行：最近是否成功、连续失败几次、总成功/失败、最近成功时间、平均延迟。`net_fetch.py` 在每次请求后自动写，不用手工维护。
+
+三条读法：
+
+- **✅ 正常**只说明网络通，不说明数据对；证据等级仍按 `document` / `metric` 判。
+- **⚠️ 最近失败**先看 `last_error`，再决定是重试、换时间，还是换源。
+- **⛔ 连续失败 ≥3** 不要继续轰同一个 host；调大 `--min-interval`，或隔一段时间再跑。
+
+### Step 6 把结论落地成跟踪项
 
 ```bash
 python3 $S track --code 000629 --key v2o5_price --freq 周 \
@@ -124,7 +225,7 @@ python3 $S track --code 000629 --key v2o5_price --freq 周 \
 
 价格类指标后续用 `put-metric` 更新，`last_value/last_date` 会自动同步；确认越界时 `breach --on`。
 
-### Step 6 报告归档与版本
+### Step 7 报告归档与版本
 
 ```bash
 python3 $S save-report --code 600328 --path report/600328-中盐化工-商业前景.html \
@@ -134,7 +235,7 @@ python3 $S save-report --code 600328 --path report/600328-中盐化工-商业前
 
 归档时自动做三件事：记版本号与上一版 id、算报告文件指纹、**把当时的全库状态存成快照**。
 
-快照存六类：公司档案、每条论点的状态与置信度、链条元信息、每个链条跳的数值/等级/风险/内生标记、每个指标的最新值与期间、事件数量与最新日期。同时记 `doc_seen_id` / `event_seen_id` 两个水位——本版归档时已经看过哪些资料和事件。
+快照存七类：公司档案、每条论点的状态与置信度、**每条必要条件的状态/等级/证据/检验时点**、链条元信息、每个链条跳的数值/等级/风险/内生标记、每个指标的最新值与期间、事件数量与最新日期。同时记 `doc_seen_id` / `event_seen_id` 两个水位——本版归档时已经看过哪些资料和事件。
 
 **为什么必须用 id 水位而不是日期区间**：同一家公司完全可能一天内跑三版，日期区间会全部重叠，"本版新增了什么"永远是 0。
 
@@ -145,7 +246,7 @@ python3 $S save-report --code 600328 --path report/600328-中盐化工-商业前
 ```bash
 python3 $S reports --code 600328           # 全部版本（多版的会提示可比对）
 python3 $S report-show --id 3              # 某版当时的完整世界状态
-python3 $S report-diff --code 600328       # 最近两版：六节差异 + 归因判定
+python3 $S report-diff --code 600328       # 最近两版：七节差异（含条件迁移）+ 归因判定
 python3 $S report-diff --from 1 --to 4     # 任意两版
 python3 $S report-trend --code 600328      # 全部版本串成轨迹
 python3 $S report-baseline --code 600328   # 给旧报告补基线快照（会标注"按当前库状态回填"）
@@ -153,7 +254,7 @@ python3 $S report-baseline --code 600328   # 给旧报告补基线快照（会�
 
 多版比对的方法论（四种演进形态、归因四类、反模式）见 `references/12-report-versions.md`。
 
-### Step 7 把叙事摊成预期链
+### Step 8 把叙事摊成预期链
 
 ```bash
 # 1) 建链：premise 必须是原话，不许改写
@@ -244,7 +345,37 @@ python3 $S init                                     # 幂等，可随时跑；�
 
 `init` 是幂等的，可以放心反复执行；如果 FTS 索引因版本变化失效，会自动重建并回填。
 
-## 七、多标的并行
+## 七、JSON 输出（agent 用）
+
+查询类只读命令都支持 `--json`，输出不带标题、emoji、提示语，可直接解析：
+
+```bash
+$S index --json                         # 全库总览
+$S pending --json                       # 七组待办
+$S gap --json                           # 空窗体检
+$S profile --code 000629 --json         # 公司档案
+$S browse --code 000629 --json          # 渠道分布 + 明细
+$S docs --code 000629 --json            # 资料清单
+$S search "电解液" --code 000629 --json  # 检索结果
+$S series --code 000629 --key price --json
+$S metrics --code 000629 --json
+$S theses --code 000629 --json
+$S cond-list --code 000629 --json
+$S cond-gap --code 000629 --json
+$S falsifier-list --code 000629 --json
+$S scenario-list --code 000629 --json
+$S chain-list --code 000629 --json
+$S chain-show --code 000629 --json
+$S chain-timeline --code 000629 --json
+$S stats --json
+$S reports --code 000629 --json
+$S report-show --id 12 --json
+$S source-health --json
+```
+
+边界：`check-fin`、`verify`、`implied`、`report-diff`、`report-trend`、`report-baseline`、`pack` 输出的是判断过程或复合文稿，仍以人读为主；不要为了 JSON 把分析拍平成字段。
+
+## 八、多标的并行
 
 同一个库可以放多只股票，用 `code` 区分。做横向比较时：
 

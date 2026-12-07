@@ -2,7 +2,7 @@
 
 判断商业前景靠的不是聪明，是**信息密度**。这份清单按"性价比"排序——前面的是必须做的，后面的是加分项。
 
-> **自动化的部分**：`scripts/collect.py` 能把「公告 + 定期报告 + 价格」三类按需拉进库（PDF 原件留在 `data/pdf/`，正文抽成可检索条目）。所以本清单的第一优先级基本可以一键解决，人的时间应该花在第四、五节那些**接口给不了的偏门入口**上——招投标、项目清单、协会数据、客户公告、海关、标准。这些才是别人抄不走的差异。
+> **自动化的部分**：`scripts/collect.py` 能把「公告 + 定期报告 + 调研纪要 + 问询函 + 财务三表 + 一致预期 + 价格」七类按需拉进库（PDF 原件留在 `data/pdf/`，正文抽成可检索条目）。所以本清单的第一优先级基本可以一键解决，人的时间应该花在第四、五节那些**接口给不了的偏门入口**上——招投标、项目清单、协会数据、客户公告、海关、标准。这些才是别人抄不走的差异。
 
 ## 一、第一优先级：公司自己说的话（免费、权威、被严重低估）
 
@@ -29,6 +29,18 @@
 - 机构调研记录（投资者关系活动记录表）：**看机构问了什么，比看公司答了什么更有价值**——问的问题集中在哪，说明市场在担心什么。
 - 关注回复的"含金量"：是给具体数字，还是套话模板。频繁用套话的公司，通常有不想说的事。
 
+**免费且已接入**（`collect.py`，A 级，无需 token）：
+
+```bash
+# 调研纪要 / 投资者关系活动记录表（巨潮 tabName=relation；深市覆盖最好）
+python3 scripts/collect.py --code 300470 --only research --since 2026-01-01
+
+# 问询函 / 监管函 / 关注函及回复（巨潮全文检索关键词）
+python3 scripts/collect.py --code 600328 --only inquiry --since 2025-01-01
+```
+
+问询函通常一年才几次，窗口给宽一点（默认 180 天大多为 0 条，不是失败）。沪市调研纪要多数不发在巨潮，返回 0 条属正常，可改从 `sns.sseinfo.com` 或公告里的「业绩说明会」找。
+
 ### 1.4 公告流（建立"公告日历"习惯）
 
 按重要性排序，重点盯这几类：
@@ -39,6 +51,47 @@
 4. **股权变动**：控股股东增持/减持、回购方案与进展、员工持股/股权激励（**授予价格与考核目标是最有价值的信息**）。
 5. **资产注入/重组**：集团资产注入的承诺与时间表。
 6. **问询函与回复**：交易所问什么，往往就是市场没看懂的疑点，回复里的数据常比年报还细。
+
+### 1.5 三表自动抄数（东财 F10，免费、无需 token）
+
+```bash
+python3 scripts/collect.py --code 600328 --only finance --fin-years 6
+python3 scripts/prospect_db.py check-fin --code 600328
+```
+
+接口（无公开契约，会变）：
+
+| 用途 | 路径 |
+|---|---|
+| 年报报告期列表 | `PC_HSF10/NewFinanceAnalysis/lrbDateAjaxNew?companyType=4&reportDateType=1&reportType=1&code=SH600519` |
+| 利润表 / 资产负债表 / 现金流量表 | `.../lrbAjaxNew`、`zcfzbAjaxNew`、`xjllbAjaxNew`，参数再加 `dates=2025-12-31,...` |
+
+**三个坑**：必须带 `companyType`（通用 4，银行 3，保险 2，证券 1）；必须先取 `dates` 再查三表；年报要 `reportDateType=1&reportType=1`。金融行业科目口径不同，`check-fin` 暂不支持。
+
+自动抽取的指标一律标 B 级，核对年报原文后再升 A；默认不覆盖已有的 A 级或手工值（要覆盖加 `--force`）。
+
+### 1.6 一致预期（东财 F10，免费、无需 token）
+
+```bash
+python3 scripts/collect.py --code 600519 --only consensus --consensus-years 4
+python3 scripts/prospect_db.py metrics --code 600519   # consensus_eps / consensus_net_profit / consensus_pe
+```
+
+接口：`PC_HSF10/ProfitForecast/PageAjax?code=SH600519`，返回 `yctj_chart`（一致预期图表）、`jgyc`（近六月平均）、`ycmx`（逐家机构预测）。代码前缀同财务线：SH/SZ/BJ。
+
+入库字段：
+
+| 指标 | 单位 | 说明 |
+|---|---|---|
+| `consensus_eps` | 元/股 | 预测年度一致预期 EPS |
+| `consensus_net_profit` | 亿元 | 预测年度一致预期归母净利 |
+| `consensus_pe` | 倍 | 按当前股价算的预测 PE |
+
+**三条纪律**：一致预期一律 **C 级**，只用于反推“市场假设是什么”，不进事实层；它是卖方均值，不是公司指引；目标价只有部分研报提供，采集器取**近一年有目标价样本的均值**入 `consensus_target_price`，样本少时不要当共识。
+
+目标价来自另一个接口 `reportapi.eastmoney.com/report/list` 的 `indvAimPriceT/L`，很多研报是空的；`collect.py` 在“近一年无样本”时明确留空，不猜。
+
+`implied` 会自动显示库内一致预期净利，并提示“与反推口径不同，不可直接相减”。
 
 ## 二、第二优先级：行业与产业链数据
 
@@ -118,3 +171,31 @@
 7. "<产品名> 海关 出口 20XX"              → 拿外需
 8. "<公司名> 减持 增持 回购 质押"           → 拿治理风险
 ```
+
+## 七、采集网络层：节流、重试、源健康
+
+所有联网请求只走一个入口：`scripts/net_fetch.py` 的 `fetch()`。公告、定期报告、调研、问询、财务、一致预期、价格、PDF 都走它；`prospect_db.py ingest --url` 也走它。
+
+```bash
+python3 scripts/collect.py --code 600328 --only ann,price
+python3 scripts/collect.py --code 600328 --min-interval 0.8 --retries 3
+python3 scripts/prospect_db.py source-health
+```
+
+默认策略：
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| 同 host 最小间隔 | 0.4 秒 | 巨潮 0.6，东财研报 0.6，东财 F10 0.5；站点更慢时以站点为准 |
+| 瞬态重试 | 2 次（共 3 次） | 429 / 500 / 502 / 503 / 504 / 超时 / 连接中断；指数退避，尊重 `Retry-After` |
+| 4xx | 不重试 | 404 / 403 / 401 重试不会变好，直接记失败 |
+| 超时 | 30 秒 | PDF 单次 60 秒 |
+| 健康落库 | 开 | `source_health` 记录成功/失败/连续失败/平均延迟 |
+
+**为什么按 host 而不是全局**：巨潮慢、东财行情快，全局 1 秒会把行情也拖慢；按 host 才能既守住上游限制，又不浪费等待。
+
+**为什么用最小间隔而不是固定 sleep**：固定 sleep 在批量任务里会累积成几分钟；最小间隔只补“上次请求到现在不足的部分”，连续请求才等，间隔够就不等。
+
+**为什么 4xx 不重试**：403 是明确的“不让你访问”，重试只会让封禁更久；429 才是“慢一点再来”。两者必须分开。
+
+`source-health` 只回答“网络层最近怎么样”，不回答“数据可不可信”。一个源 100% 成功，也可能给的是 C 级研报；证据等级看 `document` / `metric`，不看健康表。

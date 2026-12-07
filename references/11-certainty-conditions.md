@@ -53,6 +53,18 @@
 - **未满足**：有证据证明还没做到
 - **无法判断**：没有可用证据 —— 这本身就是一个重要结论，说明该条件是盲区
 
+**落到库里**（只写进报告不够，下一版就丢了）：
+
+```bash
+python3 scripts/prospect_db.py cond-add --code 000629 --exp vfb_demand --seq 1 \
+  --statement "2027 年前钒液流新增装机年复合 >30%" --category 需求 \
+  --status 未满足 --evidence 421,425 --due 2027-04-30
+python3 scripts/prospect_db.py cond-set --id 3 --status 部分满足 --evidence 439
+python3 scripts/prospect_db.py cond-gap --code 000629
+```
+
+`cond-add` 会拒绝没有数字、日期或可观测动词的陈述（如「技术领先」）；证据等级默认取所引资料里**最弱**的一条。
+
 ### 瓶颈定位
 
 清单填完后，瓶颈条件按三个维度排序选出（不是加权平均，是找最弱）：
@@ -82,6 +94,14 @@
 | 新模式成立 | 试点超过 2 年仍未产生收入；客户复购率低；单位经济模型为负 |
 
 **做法**：把反证信号直接写成跟踪指标（`track --threshold`），设阈值，到期自动提醒。这样"预期"就变成了"可监控的命题"。
+
+同时把反证登记进 `falsifier`，并挂到同一个指标上——指标越界时 `breach` 会列出受影响的预期，而不是只亮一个红点：
+
+```bash
+python3 scripts/prospect_db.py falsifier-add --code 000629 --exp vfb_demand \
+  --statement "2027Q1 钒电池新增装机低于 1GWh" --metric-key vfb_install \
+  --op 低于 --threshold 1 --unit GWh --due 2027-04-30
+```
 
 ---
 
