@@ -17,5 +17,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
+      - name: Check skill routing cases
+        run: python3 scripts/routing_check.py --strict
       - name: Lint example report
         run: python3 scripts/report_lint.py --dir examples

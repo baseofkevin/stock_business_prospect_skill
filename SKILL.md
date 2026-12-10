@@ -142,6 +142,8 @@ python3 $S ingest-dir --code 000629 --dir "/path/资料" --recursive
 ```bash
 python3 $S gap --code 000629                # ⓪ 空窗体检：上次跑到哪天、这期间多了什么、该补什么
 python3 $S browse --code 000629             # ① 先看存量：哪个渠道有多少、最近存了什么、A/B/C 级各几条
+python3 $S signal-scan --code 000629        # ①b 存量读不完时：5 组景气关键词扫一遍，出"待读清单"
+python3 $S signal-scan --code 000629 --days 180 --min-hits 2 --verbose
 python3 $S pack --code 000629               # ② 素材包：资料+指标+事件+论点+链条，一次抽干
 python3 $S pack --code 000629 --tag 价格 --out /tmp/价格素材.md   # 按主题切片
 python3 $S doc --id 12                      # ③ 需要原文时取单条全文
@@ -208,12 +210,15 @@ python3 $S report-trend --code 600328     # 多版串成轨迹：判断是怎么
 | `references/02-moat-valuechain.md` | 护城河实证：产业链利润分配、格局量化、成本曲线位置、可复制性四问 |
 | `references/09-expectation-chain.md` | 预期链七跳、七项审查（含内生性冲突）、反推法、三层折损 |
 | `references/10-chain-research-playbook.md` | 逐跳检索表、六个偏门入口（招投标/项目清单/协会/客户公告/海关/标准）、口径校验五问 |
-| `references/01-industry-cycle.md` | 需求四类型、周期四阶段、五类景气信号、空间测算 |
+| `references/01-industry-cycle.md` | 需求四类型、周期四阶段、五类景气信号、**拐点四条判据（只确认不预测）**、空间测算 |
 | `references/03-business-model-finance.md` | 量价成本三元拆解、五个勾稽问题、杜邦、历史盈利区间 |
 | `references/04-valuation-risk.md` | 隐含预期反推、周期股 PE 陷阱、风险四分类 |
 | `references/05-data-sources.md` | 数据来源清单与检索动作模板 |
 | `references/07-expectation-verification.md` | 叙事纯度三问、成长股切换四项验证、位置四维、横向排除 |
 | `references/08-database.md` | SQLite 表结构、标准工作流、metric_key 命名、检索技巧 |
+| `references/glossary.md` | **术语口径：预期/链/跳/条件/反证/档位/等级/渠道/口径/缺口/基率/情景/失效前提——每个词只准一个意思** |
+
+> 词不一致时以此表为准。想过但不做的功能、以及为什么不做，见 `docs/rejected.md`——重新提出某个想法之前先读那一页。
 
 ---
 
@@ -228,6 +233,7 @@ python3 scripts/prospect_db.py gap --code <代码>       # 空窗体检：上次
 python3 scripts/prospect_db.py pending
 python3 scripts/prospect_db.py profile --code <代码>
 python3 scripts/prospect_db.py browse --code <代码>     # 存量够不够：渠道分布 + A/B/C 级各几条
+python3 scripts/prospect_db.py signal-scan --code <代码> # 存量读不完时：先扫出最值得读的那几份
 python3 scripts/prospect_db.py pack --code <代码>        # 把存量抽成素材包，先读这个再决定联网补什么
 python3 scripts/discover.py --code <代码> --engine so,cninfo_ft   # 存量不够时，换渠道再搜一轮
 ```
@@ -235,6 +241,12 @@ python3 scripts/discover.py --code <代码> --engine so,cninfo_ft   # 存量不�
 顺序是**先补空窗、再看存量、最后联网找偏门**。`gap` 会直说这次到底有没有必要重跑：如果既没有新资料、也没有到期复检点，那重跑只会得到同一结论——除非这次要判断的预期换了。
 
 先看 `browse` 的结论再决定要不要联网：**A 级资料为 0，说明还没有资格下结论**；某个渠道（尤其是"公告""财报"）为空，说明缺口在那一侧。
+
+存量攒到几百份之后，人读不完，`signal-scan` 是唯一的省力办法：按 5 组关键词（供需/卖方市场、景气上行、超预期拓展、新品放量、价格中枢）扫已入库正文，≥3 组命中就排到前面读。它同时**成对检查对冲信号**（产能利用下滑、价格下行、需求萎缩、库存堆积、回款恶化）——同一份材料里既有"供不应求"又有"价格下跌"的，一定标出来，不能只报喜。
+
+但它的输出**一律 C 级**：命中的是文本，不是事实。财报里的"量价齐升"可以被确认收入、压货、关联交易做出来，这个扫描看不到（见 `references/01` 的边界段）。要进报告，必须回原文取 `doc #id` 与原话。
+
+另外两类噪声要自己过一遍：**极性过滤**只拦"大宗原料涨价"（成本端）和紧跟否定词的表述，拦不住"若价格跌破成本线将减产"这种假设句；**对冲命中**常来自年报"风险提示"的固定段落（安全生产事故、可能停产），那是模板文字，不等于当期事实。工具标 ⚠ 是要求核验，不是替你判定。
 
 然后写清三件事：**研究对象**（主营构成、实控人）、**判断的那个预期究竟是什么**（引用原话，不改写）、**期限**。
 
@@ -388,6 +400,8 @@ python3 $S base-rate-list --code 600328
 
 至少三条**可被数据证伪**的看空理由，每条指明：哪个指标会最先变坏、若成立结论该改成什么。这一节是防自我确认偏误的唯一机制。
 
+写完反方还要写**自己的失效前提**（模板第九节）：档位依赖了哪几条假设、自己最没把握的是哪条、这套框架看不到什么、什么条件下会推翻它。反方是别人怎么反驳你，失效前提是你在什么条件下认错——只写前者，人的本能是把反驳逐条解释掉，解释完判断照旧。判 Ⅱ/Ⅲ 却没有这一节，`report-lint` 会报 W9。
+
 每条反证都要进库，并挂到某个指标与最晚检验时点；否则它只是一句感想：
 
 ```bash
@@ -435,7 +449,7 @@ python3 $S falsifier-check --id 1 --on --evidence 512
 | `report/src/<代码>-<简称>-商业前景.md` | **写作源**。按模板写，只写内容不管样式；改稿、diff、复用都在这一层 |
 | `report/<代码>-<简称>-商业前景.html` | **交付文件**。`report_html.py` 渲染出的单文件 HTML，离线可看、可打印、可直接发人 |
 | `assets/report_template.md` | 模板。章节骨架与每节该填什么 |
-| `scripts/report_lint.py` | 报告自检：结论段/瓶颈/反证数/引用可追溯/裸数字/条件与库是否一致。`--dir` 可批量 |
+| `scripts/report_lint.py` | 报告自检：结论段/瓶颈/反证数/引用可追溯/裸数字/条件与库是否一致/失效前提（W9）。`--dir` 可批量 |
 | `examples/贵州茅台-示例报告.html` | 样例（消费/品牌型：五条预期分别落在 Ⅱ/Ⅲ/Ⅳ，另加一条事实层 Ⅰ）——先看这个再动笔 |
 
 篇幅建议 2500–5000 字（`examples/贵州茅台-示例报告.md` 是方法示范，为展示完整推演会超过该区间）。**宁可写透一条证据链，不要面面俱到罗列。**
@@ -472,6 +486,7 @@ python3 scripts/report_html.py --md x.md --out report/x.html --verdict Ⅲ     #
 - 只算需求不算供给，得出"空间巨大"。
 - 用当期利润估值周期股（盈利高点 PE 最低，恰恰最危险）。
 - 只做多头论证，没有反证清单。
+- 用 `signal-scan` 的命中当利好报，不看同一份材料里的对冲信号——命中的是文本，不是事实。
 - 跟踪指标全是财报科目（滞后），没有价格/订单/开工率这类领先信号；或指标没阈值。
 - 把"生意好不好"和"什么时候买"混在一个回答里。
 - 报告里手写 HTML/CSS 调样式，或把结论拆成几句散在正文里——结论卡、表格药丸都靠固定写法识别，写散了渲染器就抓不到。样式要改只改 `scripts/report_html.py`。

@@ -18,6 +18,7 @@
   W5 判 Ⅲ 但库内条件全部满足（可能条件没登记全）
   W7 没有基率对照，也没有写「未取得失败者基率」
   W8 写了情景/概率，但没有标「未校准主观概率」
+  W9 判 Ⅱ/Ⅲ 却没写「本判断的失效前提」——说得出在什么条件下认错，判断才可检验
 
 用法：
     python3 scripts/report_lint.py --md report/src/300470-中密控股-商业前景.md
@@ -229,6 +230,28 @@ def lint_text(md: str, db_ctx=None):
                               "主观概率不能被读成精算结果")
         elif not re.search(r"\d+\s*%", md):
             add("warn", "W8", "情景没有概率数字；要么给概率并标未校准，要么不写概率")
+
+    # W9 失效前提（自己在什么条件下认错）
+    if verdict in ("Ⅱ", "Ⅲ"):
+        sec_i = next((i for i, l in enumerate(lines)
+                      if l.lstrip().startswith("##")
+                      and ("失效前提" in l or "方法局限" in l)), -1)
+        body_ok = False
+        for l in lines[sec_i + 1: sec_i + 14] if sec_i >= 0 else []:
+            if l.lstrip().startswith("##"):
+                break
+            s = l.strip(" \t-*·0123456789.、（)()")
+            if s and s not in ("暂无", "无", "待补充", "待定", "不适用", "N/A"):
+                body_ok = True
+                break
+        has_phrase = any(k in plain for k in
+                         ("失效前提", "最没把握", "我会推翻", "什么情况下我会推翻"))
+        placeholder = re.search(
+            r"(失效前提|最没把握)[^\n]{0,12}[：:]?\s*(暂无|无|待补充|待定|不适用|N/A)", plain)
+        if (not (body_ok or has_phrase)) or placeholder:
+            add("warn", "W9", "结论判 Ⅱ/Ⅲ，但没有可用的「本判断的失效前提」："
+                              "说出档位依赖的假设、自己最没把握的那条、什么条件下会推翻它；"
+                              "写成「暂无」不算写了（模板第九节）")
 
     # W7 基率对照
     bi = next((i for i, l in enumerate(lines)

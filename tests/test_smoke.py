@@ -287,6 +287,25 @@ class TestReportLint(unittest.TestCase):
         problems, info = L.lint_text(self.GOOD)
         self.assertEqual(info["errors"], 0, problems)
 
+    def test_w9_missing_failure_premise(self):
+        """判 Ⅲ 却没写失效前提 → W9；写了实质内容 → 不报；写「暂无」→ 仍报。"""
+        problems, _ = L.lint_text(self.GOOD)
+        self.assertIn("W9", {p["code"] for p in problems})
+
+        with_premise = self.GOOD + """
+## 十、本判断的失效前提
+
+1. 档位依赖「2027 年产能投产」这一条，目前只有 C 级证据。
+2. 我最没把握的是客户认证周期，公告里从未披露。
+3. 若连续两季收入下滑 10%，本判断改判 Ⅳ。
+"""
+        problems, _ = L.lint_text(with_premise)
+        self.assertNotIn("W9", {p["code"] for p in problems})
+
+        placeholder = self.GOOD + "\n## 十、本判断的失效前提\n\n暂无\n"
+        problems, _ = L.lint_text(placeholder)
+        self.assertIn("W9", {p["code"] for p in problems})
+
     def test_missing_conclusion_and_thin_falsifiers(self):
         import report_lint as L
         bad = "# 测试（600000）\n\n只写了观点，没有结论段。\n\n**反证清单**：\n- 一条\n"
@@ -1667,6 +1686,95 @@ class TestReadOnlyJson(DbCase):
         d = json.loads(self._run(P.cmd_scenario_list, code="600328", json=True))
         self.assertEqual(d["probability_total"], 100)
         self.assertEqual(d["range"]["low"], 150)
+
+
+
+class TestSignalScan(DbCase):
+    """关键词扫描：只出线索、不落库；正面命中与对冲信号必须成对出现。"""
+
+    def _seed(self):
+        docs = [
+            ("2026-08-24", "quarterly", "2026 半年报", "A",
+             "纯碱产品供不应求，下游排队提货，产能满载运行，行业景气度上行。"
+             "公司新品放量，产品价格中枢持续上涨。但同期纯碱价格下跌 12%，"
+             "库存积压明显。"),
+            ("2026-09-10", "announcement", "扩产公告", "A",
+             "公司拟投资建设 500 万吨天然碱项目，预计 2028 年达产，不改变当期业绩。"),
+        ]
+        for i, (d, dt, title, lv, body) in enumerate(docs, 1):
+            self.conn.execute(
+                """INSERT INTO document(code,doc_type,title,source,url,pub_date,
+                     evidence_level,channel,summary,content,content_hash,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("600328", dt, title, "测试", f"u{i}", d, lv,
+                 "财报" if dt != "announcement" else "公告", body[:30], body,
+                 f"h{i}", P.now()))
+        self.conn.commit()
+
+    def _ns(self, **kw):
+        base = dict(db=self.db, code="600328", doc=None, type=None, since=None,
+                    days=None, limit=120, all=False, min_hits=3, verbose=False,
+                    json=False)
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    def test_strong_hit_with_hedge(self):
+        self._seed()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            P.cmd_signal_scan(self._ns())
+        out = buf.getvalue()
+        self.assertIn("集中出现", out)
+        self.assertIn("供不应求", out)
+        self.assertIn("对冲", out)
+        self.assertIn("C 级线索", out)
+
+    def test_weak_doc_is_filtered_by_min_hits(self):
+        self._seed()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            P.cmd_signal_scan(self._ns())
+        self.assertNotIn("扩产公告", buf.getvalue())
+
+    def test_json_summary_counts(self):
+        self._seed()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            P.cmd_signal_scan(self._ns(json=True, min_hits=1))
+        d = json.loads(buf.getvalue())
+        self.assertEqual(d["summary"]["scanned"], 2)
+        self.assertEqual(d["summary"]["strong"], 1)
+        self.assertEqual(d["summary"]["hedged"], 1)
+        self.assertEqual(d["summary"]["none"], 1)
+
+    def test_cost_side_price_hike_is_not_a_signal(self):
+        """「大宗原料价格持续上涨」是成本端利空，不能算景气命中。"""
+        self.conn.execute(
+            """INSERT INTO document(code,doc_type,title,source,url,pub_date,
+                 evidence_level,channel,summary,content,content_hash,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ("600328", "annual_report", "年报成本段", "测试", "u9", "2026-04-01",
+             "A", "财报", "成本", "面对大宗原料价格持续上涨、成本高企的局面，公司毛利率承压。",
+             "h9", P.now()))
+        self.conn.commit()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            P.cmd_signal_scan(self._ns(json=True, min_hits=1))
+        d = json.loads(buf.getvalue())
+        row = next(r for r in d["results"] if r["title"] == "年报成本段")
+        self.assertEqual(row["groups_hit"], 0)
+        self.assertEqual(d["summary"]["suspicious"], 1)
+
+    def test_scan_writes_nothing(self):
+        """扫描是只读的：不该新增 document / metric / condition 任何一行。"""
+        self._seed()
+        before = {t: self.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                  for t in ("document", "metric", "condition", "thesis")}
+        with redirect_stdout(io.StringIO()):
+            P.cmd_signal_scan(self._ns(min_hits=1))
+        after = {t: self.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                 for t in ("document", "metric", "condition", "thesis")}
+        self.assertEqual(before, after)
 
 
 if __name__ == "__main__":

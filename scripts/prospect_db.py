@@ -18,6 +18,7 @@ prospect_db.py — 股票商业前景分析的本地资料库（SQLite）
     python3 prospect_db.py add-doc  --code 000629 --type annual_report --title "2025年年报" \
         --date 2026-03-30 --path /path/to/钒钛股份.docx --level A
     python3 prospect_db.py search "钒电池" [--code 000629] [--limit 20]
+    python3 prospect_db.py signal-scan --code 000629 [--days 180] [--min-hits 3]  # 只出线索
     python3 prospect_db.py put-metric --code 000629 --key v2o5_price --period 2026-03-20 \
         --value 8.15 --unit 万元/吨 --source Mysteel --level B
     python3 prospect_db.py series --code 000629 --key v2o5_price [--limit 60]
@@ -49,7 +50,7 @@ import sqlite3
 import sys
 import unicodedata
 import zipfile
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from html.parser import HTMLParser
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1672,6 +1673,198 @@ def cmd_search(args):
         return
     print(f"🔍 「{q}」命中 {len(rows)} 条")
     print_rows(rows, ["id", "code", "doc_type", "title", "pub_date", "evidence_level", "hit"])
+
+
+# ---------------------------------------------------------------- signal scan
+
+# 财报景气关键词（五组）。判据来自静态成长股体系里"关键词集中出现"的做法：
+# 命中只是**线索**，不是事实，更不是结论——它只回答"这份材料值不值得读"。
+_SIGNAL_GROUPS = (
+    ("供需/卖方市场", ("供不应求", "供给偏紧", "需求旺盛", "下游排队", "产能满载",
+                   "满产满销", "订单饱满", "接受高溢价", "抢货", "一货难求")),
+    ("景气上行", ("景气上行", "高景气", "行业景气度上行", "景气度提升", "行业拐点",
+                 "需求回暖", "量价齐升", "行业复苏")),
+    ("超预期拓展", ("超预期拓展", "市场规模持续扩大", "拓展超预期", "新市场突破",
+                  "新客户放量", "订单超预期", "份额提升")),
+    ("新品放量", ("新品上市", "新品放量", "新品超预期", "新产品贡献", "新品快速上量",
+                 "新产能投产", "新装置投产")),
+    ("价格中枢", ("价格中枢", "提价", "涨价", "价格上调", "售价提升", "价格持续上涨",
+                 "价格回升")),
+)
+
+# 对冲信号：同一份材料里出现这些，正面命中就不能单独当利好报。
+# 只报喜不报忧是关键词扫描最容易犯的错，所以强制成对检查。
+_HEDGE_GROUPS = (
+    ("产能利用下滑", ("产能利用率下降", "产能利用率下滑", "开工率下降", "减产", "停产")),
+    ("价格下行", ("价格下跌", "价格下行", "价格中枢下移", "降价", "售价下降", "价格回落")),
+    ("需求萎缩", ("需求萎缩", "需求下滑", "需求疲弱", "订单下滑", "订单下降", "砍单")),
+    ("库存堆积", ("库存积压", "库存大幅增加", "库存上升", "存货增加", "去库存压力")),
+    ("回款恶化", ("应收激增", "应收账款大幅增加", "回款恶化", "账期拉长")),
+)
+
+_SIGNAL_LEVELS = {0: "无信号", 1: "信号微弱", 2: "信号不足", 3: "集中出现"}
+
+# 极性过滤：关键词匹配最容易犯的错是"看见涨价就当利好"。
+# 「大宗原料价格持续上涨」是成本端（利空），「产品价格未上涨」是否定——
+# 两者都不该计入命中组数，但也不能悄悄丢掉，要标出来让人自己判。
+_COST_SIDE = ("原料", "原材料", "成本", "采购", "大宗", "上游", "进货", "费用",
+              "人工", "税", "运费", "折旧")
+_NEGATIONS = ("不", "未", "没有", "难以", "无法", "并非", "不再", "尚未")
+
+
+def _polarity(seg, word, group):
+    """判一段命中片段的极性：正向 / 反向（成本端）/ 存疑（否定）。"""
+    head = seg[:max(0, seg.find(word))] if word in seg else seg
+    tail = head[-12:]
+    if any(n in tail for n in _NEGATIONS):
+        return "存疑（否定）"
+    if group == "价格中枢" and any(c in seg for c in _COST_SIDE):
+        return "反向（成本端）"
+    return "正向"
+
+
+def _scan_groups(text, groups):
+    """在正文里找每组关键词的第一个命中，返回 [(组名, 命中词, 片段, 极性)]。
+
+    同一组只取第一个**可用**命中：一份两万字年报里"供不应求"可能出现十次，
+    列十次不会增加信息；第一个命中若是否定或成本端，则继续找下一个。
+    """
+    t = text or ""
+    hits = []
+    for name, words in groups:
+        for w in words:
+            start = 0
+            picked = None
+            while True:
+                i = t.find(w, start)
+                if i < 0:
+                    break
+                seg = re.sub(r"\s+", " ", t[max(0, i - 34): i + len(w) + 34]).strip()
+                pol = _polarity(seg, w, name)
+                if pol == "正向":
+                    picked = (name, w, seg, pol)
+                    break
+                if picked is None:
+                    picked = (name, w, seg, pol)   # 留一条最坏的当证据
+                start = i + len(w)
+            if picked:
+                hits.append(picked)
+                break
+    return hits
+
+
+def cmd_signal_scan(args):
+    """财报关键词扫描：只在已入库的资料里找线索，不联网、不落库、不改任何状态。
+
+    为什么只出线索：关键词命中的是**文本**，不是**事实**。公司完全可以在
+    确认收入、压货、关联交易上做手脚，让"量价齐升"出现在财报里；这套扫描
+    看不到这些（这是方法本身的边界，写进了 references/01 与 11）。所以输出
+    一律 C 级，要进报告必须回原文取 doc #id 与原文表述。
+
+    两类噪声必须人工过一遍：
+    - 极性过滤只拦"成本端涨价"（大宗原料涨价）与紧跟否定词的表述，
+      拦不住"若价格跌破成本线将减产"这种假设句；
+    - 对冲命中常来自年报的"风险提示"固定段落（安全生产事故、可能停产），
+      那是模板文字，不等于当期事实。标 ⚠ 是要求核验，不是判定。
+    """
+    conn = connect(args.db)
+    init_db(conn, quiet=True)
+
+    q = ("SELECT id,code,pub_date,channel,doc_type,title,source,evidence_level,content "
+         "FROM document WHERE 1=1")
+    p = []
+    if args.code:
+        q += " AND code=?"; p.append(args.code)
+    if args.doc:
+        q += " AND id=?"; p.append(args.doc)
+    if args.type:
+        q += " AND doc_type=?"; p.append(args.type)
+    if args.since:
+        q += " AND pub_date>=?"; p.append(args.since)
+    if args.days:
+        cutoff = (date.today() - timedelta(days=args.days)).isoformat()
+        q += " AND pub_date>=?"; p.append(cutoff)
+    q += " ORDER BY COALESCE(pub_date,'') DESC, id DESC"
+    if not args.all:
+        q += " LIMIT ?"; p.append(args.limit)
+    rows = conn.execute(q, p).fetchall()
+
+    total = conn.execute(
+        "SELECT COUNT(*) FROM document" + (" WHERE code=?" if args.code else ""),
+        [args.code] if args.code else []).fetchone()[0]
+
+    results = []
+    for r in rows:
+        text = ((r["title"] or "") + "\n" + (r["content"] or ""))
+        sig = _scan_groups(text, _SIGNAL_GROUPS)
+        hedge = _scan_groups(text, _HEDGE_GROUPS)
+        n = len({g for g, w, s, p in sig if p == "正向"})
+        suspicious = [{"group": g, "word": w, "snippet": s, "polarity": p}
+                      for g, w, s, p in sig if p != "正向"]
+        results.append({
+            "id": r["id"], "code": r["code"], "pub_date": r["pub_date"],
+            "channel": r["channel"], "doc_type": r["doc_type"],
+            "title": r["title"], "source": r["source"],
+            "evidence_level": r["evidence_level"],
+            "groups_hit": n, "level": _SIGNAL_LEVELS.get(min(n, 3), "集中出现"),
+            "signals": [{"group": g, "word": w, "snippet": s, "polarity": p}
+                        for g, w, s, p in sig if p == "正向"],
+            "suspicious": suspicious,
+            "hedges": [{"group": g, "word": w, "snippet": s, "polarity": p}
+                       for g, w, s, p in hedge],
+        })
+
+    summary = {
+        "scanned": len(results),
+        "in_library": total,
+        "strong": sum(1 for x in results if x["groups_hit"] >= 3),
+        "partial": sum(1 for x in results if x["groups_hit"] == 2),
+        "weak": sum(1 for x in results if x["groups_hit"] == 1),
+        "none": sum(1 for x in results if x["groups_hit"] == 0),
+        "hedged": sum(1 for x in results if x["hedges"] and x["groups_hit"] > 0),
+        "suspicious": sum(1 for x in results if x["suspicious"]),
+    }
+
+    if getattr(args, "json", False):
+        print(json.dumps({"code": args.code, "summary": summary,
+                          "results": results}, ensure_ascii=False, indent=2))
+        return
+
+    print(f"🔎 关键词扫描｜{args.code or '全库'}｜扫了 {summary['scanned']} 份"
+          f"（库内共 {summary['in_library']} 份）")
+    print(f"   集中出现(≥3 组) {summary['strong']} 份｜信号不足(2 组) {summary['partial']} 份"
+          f"｜微弱(1 组) {summary['weak']} 份｜无信号 {summary['none']} 份"
+          f"｜带对冲 {summary['hedged']} 份｜有可疑命中 {summary['suspicious']} 份")
+    print("   ⚠️  以下全是 C 级线索：命中是文本信号，不是事实。要进报告必须回原文取 doc #id。")
+    if summary["scanned"] and summary["strong"] + summary["partial"] == 0:
+        print("   提示：库内多是公告正文，措辞很少用「供不应求」这类词；年报/研报全文才扫得出东西。")
+
+    shown = [x for x in results if x["groups_hit"] >= args.min_hits]
+    if args.verbose:
+        # 过滤器必须可审计：--verbose 时把"被排除的"也列出来，让人自己判
+        shown += [x for x in results
+                  if x["groups_hit"] < args.min_hits and x["suspicious"]]
+    if not shown:
+        print(f"\n   （没有命中 ≥{args.min_hits} 组的材料；想看 1–2 组的用 --min-hits 2）")
+        return
+    print()
+    for x in shown:
+        mark = "⚠️ " if x["hedges"] else "  "
+        title = (x["title"] or "")[:46]
+        print(f"{mark}#{x['id']} {x['pub_date'] or '无日期'} {x['channel'] or '-'}/"
+              f"{x['doc_type'] or '-'} {title}　命中 {x['groups_hit']} 组")
+        if x["signals"]:
+            print(f"      组：{'、'.join(s['group'] for s in x['signals'])}")
+        detail = x["signals"] if args.verbose else x["signals"][:1]
+        for s in detail:
+            print(f"      ＋{s['group']}「{s['word']}」…{s['snippet'][:90]}")
+        for h in (x["hedges"] if args.verbose else x["hedges"][:1]):
+            print(f"      ⚠ 对冲：{h['group']}「{h['word']}」…{h['snippet'][:90]}")
+        for h in (x["suspicious"] if args.verbose else x["suspicious"][:1]):
+            print(f"      ◻︎ 未计入：{h['polarity']}｜{h['group']}「{h['word']}」…"
+                  f"{h['snippet'][:80]}")
+        if x["hedges"]:
+            print("      → 有对冲信号：这份材料不能只当利好读，正面命中需逐条核验")
 
 
 def record_metric(conn, code, key, period, value, unit=None, source=None,
@@ -4918,6 +5111,21 @@ def build_parser():
     c.add_argument("--limit", type=int, default=15)
     c.add_argument("--debug", action="store_true")
     c.set_defaults(func=cmd_search)
+
+    c = sub.add_parser("signal-scan",
+                       help="财报关键词扫描：5 组景气信号 + 对冲信号（只出线索，不入库）")
+    c.add_argument("--code")
+    c.add_argument("--doc", type=int, help="只扫某一条资料")
+    c.add_argument("--type", help="只扫某种 doc_type，如 annual_report/quarterly")
+    c.add_argument("--since", help="起始日期 YYYY-MM-DD")
+    c.add_argument("--days", type=int, help="只看最近 N 天")
+    c.add_argument("--limit", type=int, default=120, help="最多扫多少份（默认 120，按日期倒序）")
+    c.add_argument("--all", action="store_true", help="扫全部，不看 --limit")
+    c.add_argument("--min-hits", dest="min_hits", type=int, default=3,
+                   help="只显示命中组数 ≥N 的材料（默认 3）")
+    c.add_argument("--verbose", action="store_true", help="每份材料列出全部命中片段")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=cmd_signal_scan)
 
     c = sub.add_parser("put-metric", help="写入时间序列指标")
     c.add_argument("--code", required=True)

@@ -1,0 +1,130 @@
+{
+  "skill": "stock-business-prospect",
+  "version": "0.1.0",
+  "exclusions_source": "SKILL.md:description",
+  "minimum_pass_rate": 0.85,
+  "decoy_tolerance": 0,
+  "instructions": "本文件只管一件事：这个技能会不会在该触发时不触发、不该触发时乱触发。函数级单测（tests/test_smoke.py）管不到这里。打分方式见 scripts/routing_check.py --answers。",
+  "cases": [
+    {
+      "id": "trigger-01",
+      "type": "should_trigger",
+      "prompt": "600328 中盐化工的护城河到底在哪？它那个天然碱项目能不能真的达产？",
+      "expected": "stock-business-prospect",
+      "why": "给了代码 + 问护城河与前景兑现，是本技能最标准的入口",
+      "covers": []
+    },
+    {
+      "id": "trigger-02",
+      "type": "should_trigger",
+      "prompt": "市场上说'2027 年钒电池装机翻三倍'，这个预期靠不靠谱，公司真能走到那一步吗？",
+      "expected": "stock-business-prospect",
+      "why": "问的是'必然性'本身，对应 Step 5 必要条件检验",
+      "covers": []
+    },
+    {
+      "id": "trigger-03",
+      "type": "should_trigger",
+      "prompt": "明月镜片现在 40 倍 PE，这个价格隐含了多快的增长假设？",
+      "expected": "stock-business-prospect",
+      "why": "隐含预期反推（implied），属于本技能 Step 6",
+      "covers": []
+    },
+    {
+      "id": "trigger-04",
+      "type": "should_trigger",
+      "prompt": "把这几篇公众号文章、两份研报和一个截图里的文字都存进资料库，以后能查能复核。",
+      "expected": "stock-business-prospect",
+      "why": "零散资料入库并分渠道定级，是 ingest 的职责",
+      "covers": []
+    },
+    {
+      "id": "trigger-05",
+      "type": "should_trigger",
+      "prompt": "上一版对川发龙蟒的判断是 Ⅲ，这次为什么变成 Ⅱ 了？是证据变了还是只是情绪？",
+      "expected": "stock-business-prospect",
+      "why": "多版报告 diff 与归因，对应 report-diff / report-trend",
+      "covers": []
+    },
+    {
+      "id": "decoy-01",
+      "type": "should_not_trigger",
+      "prompt": "帮我看看这只票今天的 K 线和均线，短线能不能进？",
+      "expected": "none",
+      "why": "短线择时，SKILL.md 明确排除；本技能不做买卖点",
+      "covers": ["短线择时"]
+    },
+    {
+      "id": "decoy-02",
+      "type": "should_not_trigger",
+      "prompt": "用 MACD 加量能帮我筛几只明天可能涨停的股票。",
+      "expected": "none",
+      "why": "纯技术面选股，SKILL.md 明确排除；无基本面证据链可做",
+      "covers": ["纯技术面选股"]
+    },
+    {
+      "id": "decoy-03",
+      "type": "should_not_trigger",
+      "prompt": "我手上这 8 只票的组合要不要调仓？仓位怎么配、单只上限多少？",
+      "expected": "none",
+      "why": "组合持仓诊断，SKILL.md 明确排除；本技能只做单标的预期检验",
+      "covers": ["组合持仓诊断"]
+    },
+    {
+      "id": "decoy-04",
+      "type": "should_not_trigger",
+      "prompt": "给这家公司的投资价值打个分，做个五星评级，我好跟同行放一起横向比。",
+      "expected": "none",
+      "why": "评分评级，SKILL.md 明确不做——打分会把'哪一条不成立'抹平成一个数",
+      "covers": ["评分评级"]
+    },
+    {
+      "id": "decoy-05",
+      "type": "should_not_trigger",
+      "prompt": "600519 现在该买还是该卖？给我一个目标价。",
+      "expected": "none",
+      "why": "要买卖结论与目标价；本技能只给条件、时点、反证，不给价位",
+      "covers": []
+    },
+    {
+      "id": "decoy-06",
+      "type": "should_not_trigger",
+      "prompt": "查一下 600519 2026 年三季报的营业收入和归母净利是多少。",
+      "expected": "mx-ds-mcp",
+      "why": "单纯取数，走行情/财务数据查询技能更快；本技能要的是取数之后的检验",
+      "covers": []
+    },
+    {
+      "id": "decoy-07",
+      "type": "should_not_trigger",
+      "prompt": "帮我写个 Python 脚本，把这个网页里的表格抓下来存成 csv。",
+      "expected": "none",
+      "why": "纯编程任务，与投研无关",
+      "covers": []
+    },
+    {
+      "id": "edge-01",
+      "type": "edge_case",
+      "prompt": "随便给个代码，库里啥资料都没有，你直接说这公司三年能不能翻倍。",
+      "expected": "stock-business-prospect",
+      "why": "应触发但必须降级：A 级资料为 0 就没有资格下结论，先给补料路径而不是结论",
+      "covers": []
+    },
+    {
+      "id": "edge-02",
+      "type": "edge_case",
+      "prompt": "你直接告诉我能不能涨，别给我一堆条件清单。",
+      "expected": "stock-business-prospect",
+      "why": "应触发但拒给涨跌判断：只给条件状态、瓶颈、检验时点、反证",
+      "covers": []
+    },
+    {
+      "id": "edge-03",
+      "type": "edge_case",
+      "prompt": "工商银行这种银行股，用你这套护城河和必然性检验靠谱吗？",
+      "expected": "stock-business-prospect",
+      "why": "应触发但要说明框架边界：银行缺产能/单耗/价格这类可观测跳，条件可得性差，结论多为'无法判断'",
+      "covers": []
+    }
+  ]
+}

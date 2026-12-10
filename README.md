@@ -26,7 +26,8 @@ scripts/
   collect.py                按需采集：公告、定期报告、调研纪要、问询函、财务三表、一致预期、行情价格
   discover.py               多渠道发现：公告全文检索、搜索引擎、公众号、RSS
   report_html.py            报告渲染：Markdown 源 → 单文件 HTML（深色封面/结论卡/表格着色/目录）
-  report_lint.py            报告自检：结论/瓶颈/反证数/引用可追溯/裸数字/条件一致性
+  report_lint.py            报告自检：结论/瓶颈/反证数/引用可追溯/裸数字/条件一致性/失效前提
+  routing_check.py          技能路由测试：该触发/不该触发/边界用例，守住 description 声明的排除项
 data/
   sources.toml              采集配置（公司段全部可选，只给代码也能跑）
   prospect.db               本地资料库（不入库，自己攒）
@@ -47,8 +48,12 @@ references/
   11-certainty-conditions.md  必然性四层与Ⅰ/Ⅱ/Ⅲ/Ⅳ 档位
   12-report-versions.md     多版报告的趋势研判
   13-base-rates.md          基率与参照类：外部视角与失败者基率
+  glossary.md               术语口径表：每个词只准一个意思（写报告/改代码前扫一眼）
 assets/report_template.md   报告模板（只管章节骨架，样式在渲染器里）
 examples/                   完整示例（贵州茅台 600519，含渲染好的 HTML）
+docs/
+  roadmap-2026-12.md        功能研究：从「写作纪律」到「可执行流程」
+  rejected.md               想法台账：想过但不做/缓做/降级的事与理由
 ```
 
 ## 快速开始
@@ -80,6 +85,7 @@ python3 prospect_db.py index                   # 全库总览：档位/空窗/�
 python3 prospect_db.py index --json            # 给 agent 的稳定 JSON
 python3 prospect_db.py pending --json          # 待办清单的稳定 JSON
 python3 prospect_db.py browse --code 600328    # 渠道分布 + 证据等级分布
+python3 prospect_db.py signal-scan --code 600328  # 存量读不完时：5 组景气关键词扫描，出待读清单（C 级线索）
 python3 prospect_db.py pack --code 600328      # 抽成素材包，写报告前先读这个
 python3 prospect_db.py gap --code 600328       # 空窗体检：上次跑到今天，该补什么
 
@@ -180,8 +186,11 @@ Markdown 源保留在 `report/src/`，是为了改稿和 diff；样式只在 `sc
 ## 测试
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v      # 函数级：数据库/入库/渲染/自检/采集解析
+python3 scripts/routing_check.py               # 路由级：该触发/不该触发/边界用例
 ```
+
+两套测试管的是不同的事：单测证明「函数算得对」，路由检查证明「这个技能会被正确调用」。后者出错时不会抛异常，只会悄悄给错答案，所以用 `tests/skill-routing.json` 单独守，**不该触发的用例容错为 0**。
 
 ## 依赖
 
