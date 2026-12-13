@@ -359,6 +359,47 @@ CREATE TABLE IF NOT EXISTS scenario (
 );
 CREATE INDEX IF NOT EXISTS idx_scenario_code ON scenario(code, kind);
 
+-- 价格位置观察（四因子）：每次跑的独立结果 + 一句非加权计数。
+-- 四因子只描述状态，不合并总分、不输出买卖点；payload 存完整 views 与指标快照。
+CREATE TABLE IF NOT EXISTS top_watch (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    code            TEXT NOT NULL,
+    name            TEXT,
+    as_of           TEXT NOT NULL,      -- 基准交易日（K 线最后交易日）
+    requested_end   TEXT,               -- 用户请求的日期；周末/停牌时与 as_of 不同
+    close           REAL,               -- 指标口径（默认前复权 qfq）
+    raw_close       REAL,               -- 不复权收盘，展示用
+    price_basis     TEXT,               -- qfq / raw
+    high250         REAL,
+    high250_date    TEXT,
+    days_since_high INTEGER,
+    pos250          REAL,
+    pos_basis       TEXT,
+    phase           TEXT,
+    momentum_state  TEXT,
+    momentum_signal TEXT,               -- warn/positive/neutral/insufficient
+    turnover_state  TEXT,
+    turnover_signal TEXT,
+    earnings_state  TEXT,
+    earnings_signal TEXT,
+    volume_state    TEXT,
+    volume_signal   TEXT,
+    warn_count      INTEGER,            -- 仅计数，不加权、不当分数
+    summary         TEXT,               -- 一句状态描述
+    target_price    REAL,               -- 机构目标价均值（近一年研报）
+    target_upside   REAL,               -- 距现价空间（小数）
+    target_asof     TEXT,
+    cash_yi         REAL,               -- 货币资金（亿元）
+    ex_cash_pe      REAL,               -- 扣现金 PE
+    cash_anchor_3y  REAL,               -- 3 年底线价值（亿元）
+    cash_margin_3y  REAL,               -- 3 年档安全边际（%）
+    cap_times_3y    REAL,               -- 市值 ÷ 3 年底线
+    payload         TEXT,               -- JSON：views/valuations/kline/finance/summary/gaps
+    created_at      TEXT,
+    UNIQUE(code, as_of)
+);
+CREATE INDEX IF NOT EXISTS idx_top_watch_code ON top_watch(code, as_of);
+
 -- 采集源健康：不是研究数据，是排障数据。记录每个来源最近成功/失败、
 -- 连续失败次数和平均延迟。net_fetch.py 自动写，source-health 读。
 CREATE TABLE IF NOT EXISTS source_health (
@@ -447,6 +488,25 @@ def init_db(conn, quiet=False):
                 f"   底层错误：{e}"
             ) from e
         raise
+    # top_watch 是 v7 新表；若早期 v7 库已经建过但没有估值列，补列。
+    tcols = {r["name"] for r in conn.execute("PRAGMA table_info(top_watch)")}
+    for col, ddl in (
+            ("raw_close", "ALTER TABLE top_watch ADD COLUMN raw_close REAL"),
+            ("price_basis", "ALTER TABLE top_watch ADD COLUMN price_basis TEXT"),
+            ("target_price", "ALTER TABLE top_watch ADD COLUMN target_price REAL"),
+            ("target_upside", "ALTER TABLE top_watch ADD COLUMN target_upside REAL"),
+            ("target_asof", "ALTER TABLE top_watch ADD COLUMN target_asof TEXT"),
+            ("cash_yi", "ALTER TABLE top_watch ADD COLUMN cash_yi REAL"),
+            ("ex_cash_pe", "ALTER TABLE top_watch ADD COLUMN ex_cash_pe REAL"),
+            ("cash_anchor_3y", "ALTER TABLE top_watch ADD COLUMN cash_anchor_3y REAL"),
+            ("cash_margin_3y", "ALTER TABLE top_watch ADD COLUMN cash_margin_3y REAL"),
+            ("cap_times_3y", "ALTER TABLE top_watch ADD COLUMN cap_times_3y REAL")):
+        if tcols and col not in tcols:
+            try:
+                conn.execute(ddl)
+                conn.commit()
+            except sqlite3.OperationalError:
+                pass
     # 若历史库的 FTS 表不是 trigram 分词（中文无法按子串命中），重建
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE name='document_fts'").fetchone()
@@ -526,6 +586,10 @@ def init_db(conn, quiet=False):
     # v6：source_health 同样由 SCHEMA 建；版本号用于让老库知道“有这一层”
     if conn.execute("PRAGMA user_version").fetchone()[0] < 6:
         conn.execute("PRAGMA user_version=6")
+        conn.commit()
+    # v7：top_watch 由 SCHEMA 建；版本号用于让老库知道“有这一层”
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 7:
+        conn.execute("PRAGMA user_version=7")
         conn.commit()
     # 报告版本化：同一家公司第几份、上一份是谁、文件指纹、本次重跑原因
     rcols = {r["name"] for r in conn.execute("PRAGMA table_info(report)")}
@@ -4243,7 +4307,8 @@ def cmd_stats(args):
 EXPORT_TABLES = (
     "company", "document", "metric", "metric_obs", "event", "thesis", "thesis_check",
     "tracking", "condition", "condition_check", "falsifier", "base_rate",
-    "scenario", "chain", "chain_node", "chain_check", "report", "report_snapshot",
+    "scenario", "top_watch", "chain", "chain_node", "chain_check", "report",
+    "report_snapshot",
 )
 
 
@@ -4270,7 +4335,7 @@ def cmd_export(args):
         else:
             rows = conn.execute(f"SELECT * FROM {tbl}")
         data[tbl] = [dict(r) for r in rows]
-    payload = {"schema_version": 6, "exported_at": now(), "data": data}
+    payload = {"schema_version": 7, "exported_at": now(), "data": data}
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2, default=str)
     print(f"✅ 已导出 {args.out}｜{sum(len(v) for v in data.values())} 条记录")

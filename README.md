@@ -121,6 +121,13 @@ python3 prospect_db.py scenario-add --code 600328 --kind 乐观 \
   --trigger "下游需求超预期，毛利率修复" --profit 4.0 --pe 28 --prob 20
 python3 prospect_db.py scenario-list --code 600328
 
+# 5g. 价格位置观察（四因子，仅状态）+ 机构目标价 / 现金扣除与现金底线
+python3 scripts/top_watch.py --code 600328
+python3 scripts/top_watch.py --code 600328 --kline-source tencent   # 东财被 WAF 时更稳
+python3 scripts/top_watch.py --code 600328 --md /tmp/top.md   # 报告片段（含两条结论草稿）
+python3 scripts/top_watch.py --code 600328 --history          # 多版轨迹
+python3 scripts/top_watch.py --code 600328 --diff             # 最近两版差异
+
 # 6. 链条诊断
 python3 prospect_db.py chain-show --code 600328   # 缺哪跳、最弱跳、总时滞、内生性冲突
 
@@ -152,6 +159,8 @@ python3 prospect_db.py import --in /tmp/600328.json
 > 所有命令均可把 `python3 prospect_db.py` 换成 `python3 scripts/prospect_db.py`，前提是当前目录为技能根目录。若从其他目录运行，请先 `cd <技能目录>` 或使用绝对路径。`report_html.py` / `report_lint.py` 是独立脚本（不在 `prospect_db.py` 的子命令里）。
 >
 > 新增的 `cond-*` / `falsifier-*` 是「必要条件」与「反证」的台账：**只有进库，`report-diff` 才能回答"上次缺的那条补上了吗"**；只写在报告里的条件，下一版就会丢。`report_lint.py` 会在归档前检查结论段、瓶颈条件、反证条数、引用是否可追溯、裸数字，以及报告条件与库是否一致。
+>
+> `top_watch.py` 把四因子位置观察写入 `top_watch` 表（`UNIQUE(code, as_of)`），可多版 `--diff`。它只回答「现在处于什么位置、有几项警示」，**不回答该不该买/卖**；机构目标价与现金底线只作对照，不合成目标价。方法与边界见 `references/14-top-zone.md`。
 
 ## 报告长什么样
 
@@ -165,6 +174,31 @@ python3 prospect_db.py import --in /tmp/600328.json
 - `【缺口】` 自动标红：**看不见缺口，就会把缺口当成结论**。
 
 Markdown 源保留在 `report/src/`，是为了改稿和 diff；样式只在 `scripts/report_html.py` 里实现一次。
+
+## 价格位置观察（四因子，仅状态）
+
+当问题不是「这家公司好不好」，而是「**股价是不是已经到顶部区域了**」，用 `scripts/top_watch.py`：
+
+```bash
+python3 scripts/top_watch.py --code 600519
+```
+
+它把四张卡分开看——**动量**（20 日涨幅 × 距 250 日高点）、**换手**（20 日均换手自身分位 + 1 月/1 年比）、**业绩**（单季归母净利同比/环比加速度 + 单季营收）、**量价**（5 日/20 日量比 × 高位 × 5 日振幅/涨跌）。四张卡相关，不能当四个独立证据。
+
+三条口径：
+
+1. **先判位置前提**：接近 250 日高点 / 高位小幅回落 / 中高位回落，才进入顶部计数；历史顶已过、仅局部高点、未处于明显高位只作背景。
+2. **业绩只作背景**：加速/减速不是价格顶部信号，`counted=False`，不进入警示计数；低基数保护保留。
+3. **位置用前复权 qfq**：避免除权除息让 raw 高点虚高；展示另给不复权收盘。
+
+每张卡给 `warn / positive / neutral / insufficient`，最后只对动量/换手/量价做**非加权计数**，不给分数、不给概率、不判顶，也不输出买卖点或仓位。数据不足时写“可判断 N 项中 X 项警示，M 项数据不足”。
+
+同时给两条估值对照，**不参与四因子计数**：
+
+- **机构目标价**：近一年研报里明确给出的目标价均值、区间、样本数、距现价空间；卖方观点，不是公司承诺。
+- **现金扣除与现金底线**：扣现金市值 = 总市值 − 货币资金；扣现金 PE = 扣现金市值 ÷ 最近年报净利润总额；底线价值(N) = 货币资金 + N × 最近年报净利润总额（N=3/5/10/15/20，情景假设，不是目标价）。金融股不适用。
+
+脚本会输出**恰好两条结论草稿**：结论一价格位置、结论二估值对照；报告 AI 必须复核改写，不能增删为三条/四条，也不能合成一个评分。结果默认写入 `top_watch` 表，`--history` / `--diff` 可看多版变化。方法与边界见 `references/14-top-zone.md`；报告模板第十三节预留了这两条结论。
 
 ## 两个设计选择，写在前面
 

@@ -25,6 +25,7 @@
 | `falsifier` | 反证台账 | exp_key, metric_key, op, threshold, due_date, triggered | 把"若 X 出现则预期不成立"变成可监控命题，与 `track`/`breach` 联动 |
 | `base_rate` | 参照类基率 | **scope, statement, sample_n, rate, period**, source, level, code | 没有它，「这次不一样」就没有成本；行业级不绑公司，`code` 可空 |
 | `scenario` | 情景与主观概率 | **kind, trigger, profit, pe, value**, probability, probability_note | 只做区间，不合成总分；概率必须标「未校准主观概率」，合计 100% |
+| `top_watch` | 四因子价格位置观察 | code, as_of, close, pos250, **warn_count**, target_price, ex_cash_pe, cash_anchor_3y, payload | 每次独立保存；四因子只描述状态、非加权计数，不合并总分、不输出买卖点 |
 | `source_health` | 采集源健康 | source, host, **ok, consecutive_fail**, total_ok/fail, last_ok_at, avg_ms | 不是研究数据，是排障数据；网络层的成功/失败不能混进证据等级 |
 | `chain` | 预期链主表 | **premise**（原始叙事原话）, target_metric, target_date, status | 原话是复盘"当初怎么想"的唯一凭据，不许改写 |
 | `chain_node` | 链条每一跳 | seq, kind, value, unit, source, level, lag_months, risk | 把叙事摊成可审计的换算步骤；缺哪跳能被程序查出来 |
@@ -212,6 +213,16 @@ python3 $S source-health --json
 - **✅ 正常**只说明网络通，不说明数据对；证据等级仍按 `document` / `metric` 判。
 - **⚠️ 最近失败**先看 `last_error`，再决定是重试、换时间，还是换源。
 - **⛔ 连续失败 ≥3** 不要继续轰同一个 host；调大 `--min-interval`，或隔一段时间再跑。
+
+### Step 5.10 价格位置观察与两条估值
+
+```bash
+python3 scripts/top_watch.py --code 600328
+python3 scripts/top_watch.py --code 600328 --history
+python3 scripts/top_watch.py --code 600328 --diff
+```
+
+`top_watch` 每 (code, as_of) 一条，重复跑同一天会覆盖；`--history` 看全部版本，`--diff` 比最近两版。`payload` 里存完整四张卡、`valuations`（机构目标价 + 现金扣除/现金底线）、两条 `conclusions`、K 线与财务快照。口径、阈值与边界见 `references/14-top-zone.md`。
 
 ### Step 6 把结论落地成跟踪项
 

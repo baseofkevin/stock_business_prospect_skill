@@ -47,6 +47,14 @@
       "covers": []
     },
     {
+      "id": "trigger-06",
+      "type": "should_trigger",
+      "prompt": "600519 现在股价是不是已经到顶部区域了？顺便看看机构目标价，以及扣掉现金之后的底线估值。",
+      "expected": "stock-business-prospect",
+      "why": "四因子价格位置观察 + 机构目标价 / 现金底线，对应 Step 6.6 与 top_watch.py",
+      "covers": []
+    },
+    {
       "id": "decoy-01",
       "type": "should_not_trigger",
       "prompt": "帮我看看这只票今天的 K 线和均线，短线能不能进？",
