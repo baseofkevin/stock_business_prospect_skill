@@ -8,7 +8,7 @@
 
 > 放在技能目录内意味着：拷走整个技能文件夹 = 拷走全部资料与判断历史。代价是**升级技能时不要覆盖 `data/` 目录**；迁移前先 `export` 一份 JSON 兜底。
 
-## 一、十九张表各管什么
+## 一、二十一张表各管什么
 
 | 表 | 存什么 | 关键字段 | 为什么单独存 |
 |---|---|---|---|
@@ -26,6 +26,7 @@
 | `base_rate` | 参照类基率 | **scope, statement, sample_n, rate, period**, source, level, code | 没有它，「这次不一样」就没有成本；行业级不绑公司，`code` 可空 |
 | `scenario` | 情景与主观概率 | **kind, trigger, profit, pe, value**, probability, probability_note | 只做区间，不合成总分；概率必须标「未校准主观概率」，合计 100% |
 | `top_watch` | 四因子价格位置观察 | code, as_of, close, pos250, **warn_count**, target_price, ex_cash_pe, cash_anchor_3y, payload | 每次独立保存；四因子只描述状态、非加权计数，不合并总分、不输出买卖点 |
+| `capital_action` | 产业资本台账 | code, scope, **actor/wallet**, action, direction, amount/price, **pct_float**, **status**, plan_ref, lockup_months, evidence_level | 三个钱包分开记；计划→进展→完成靠 `plan_ref` 串；资本状态只是状态，不是评分 |
 | `source_health` | 采集源健康 | source, host, **ok, consecutive_fail**, total_ok/fail, last_ok_at, avg_ms | 不是研究数据，是排障数据；网络层的成功/失败不能混进证据等级 |
 | `chain` | 预期链主表 | **premise**（原始叙事原话）, target_metric, target_date, status | 原话是复盘"当初怎么想"的唯一凭据，不许改写 |
 | `chain_node` | 链条每一跳 | seq, kind, value, unit, source, level, lag_months, risk | 把叙事摊成可审计的换算步骤；缺哪跳能被程序查出来 |
@@ -224,6 +225,23 @@ python3 scripts/top_watch.py --code 600328 --diff
 
 `top_watch` 每 (code, as_of) 一条，重复跑同一天会覆盖；`--history` 看全部版本，`--diff` 比最近两版。`payload` 里存完整四张卡、`valuations`（机构目标价 + 现金扣除/现金底线）、两条 `conclusions`、K 线与财务快照。口径、阈值与边界见 `references/14-top-zone.md`。
 
+### Step 5.11 产业资本核验（行为证据）
+
+```bash
+python3 scripts/collect.py --code 600328 --only capital --since 2025-01-01
+python3 $S capital-add --code 002565 --actor "顺灏投资" --wallet insider \
+  --actor-type 控股股东 --action 减持 --direction out --shares 3124.5 \
+  --pct-float 2.95 --status 完成 --start 2026-10-29 --doc-id 512 --level A
+python3 $S capital-list --code 002565 --since 2025-01-01
+python3 $S capital-set --id 3 --status 终止 --note "股东大会未通过"
+python3 $S capital-summary --code 002565
+python3 $S capital-industry --code 600328
+```
+
+一条动作一行：计划、进展、完成各一行，共用 `plan_ref`。`capital-summary` 只出六块——12M 净流向（分钱包）、实施率、价格锚 vs 现价、解禁日历、矛盾/背离、缺口——**不出总分、不出买卖点**。`capital-industry` 用 `company.peer_group`，不扫全市场。
+
+**三条纪律**：计划≠实施、回购≠增持、增持≠看好；资本证据只能证伪，不能单独把档位升到 Ⅱ。口径见 `references/15-industrial-capital.md`。
+
 ### Step 6 把结论落地成跟踪项
 
 ```bash
@@ -362,7 +380,7 @@ python3 $S init                                     # 幂等，可随时跑；�
 
 ```bash
 $S index --json                         # 全库总览
-$S pending --json                       # 七组待办
+$S pending --json                       # 八组待办
 $S gap --json                           # 空窗体检
 $S profile --code 000629 --json         # 公司档案
 $S browse --code 000629 --json          # 渠道分布 + 明细
@@ -378,6 +396,9 @@ $S scenario-list --code 000629 --json
 $S chain-list --code 000629 --json
 $S chain-show --code 000629 --json
 $S chain-timeline --code 000629 --json
+$S capital-list --code 002565 --json
+$S capital-summary --code 002565 --json
+$S capital-industry --code 600328 --json
 $S stats --json
 $S reports --code 000629 --json
 $S report-show --id 12 --json

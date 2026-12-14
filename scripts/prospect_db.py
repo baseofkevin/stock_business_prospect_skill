@@ -400,6 +400,51 @@ CREATE TABLE IF NOT EXISTS top_watch (
 );
 CREATE INDEX IF NOT EXISTS idx_top_watch_code ON top_watch(code, as_of);
 
+-- 产业资本台账：一条动作一行，计划/进展/完成各一行，用 plan_ref 串起来。
+-- 三个钱包（industrial/insider/company/financial）必须分开记，否则护盘、福利、
+-- 财务投资会被合并成一个「净增持」。证据等级仍走 A–E；资本状态只是状态，不是评分。
+CREATE TABLE IF NOT EXISTS capital_action (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    code            TEXT,                       -- 个股；行业层可空
+    scope           TEXT NOT NULL DEFAULT 'stock',  -- stock / industry
+    industry        TEXT,
+    actor           TEXT NOT NULL,              -- 主体全称
+    wallet          TEXT,                       -- industrial/insider/company/financial
+    actor_type      TEXT,                       -- 实控人/控股股东/董监高/员工持股/产业集团/国资平台/产业基金/PE/同行/上下游/公司自身
+    action          TEXT NOT NULL,              -- 增持/减持/回购/定增认购/协议受让/举牌/质押/解禁/终止/放弃/注入
+    direction       TEXT,                       -- in/out/neutral
+    instrument      TEXT,                       -- 二级/定增/大宗/协议/可转债/股权激励/员工持股
+    shares          REAL,                       -- 万股
+    amount          REAL,                       -- 亿元
+    price           REAL,                       -- 成交价/上限/发行价/授予价
+    price_kind      TEXT,                       -- 均价/上限/发行价/授予价/转让价
+    mkt_price       REAL,                       -- 动作日市价（价格锚要看它，不是授予价）
+    discount_pct    REAL,
+    pct_float       REAL,                       -- 占流通股 %
+    pct_total       REAL,                       -- 占总股本 %
+    status          TEXT DEFAULT '计划',        -- 计划/实施中/完成/终止/失败
+    progress_pct    REAL,                       -- 实施进度（金额或股数口径）
+    plan_ref        TEXT,                       -- 公告编号，把计划→进展→完成串起来
+    lockup_months   INTEGER,
+    start_date      TEXT,
+    end_date        TEXT,
+    counterparty    TEXT,
+    related_party   INTEGER DEFAULT 0,          -- 1=实控人控制的另一主体等，算净额时剔除
+    fund_source     TEXT,                       -- 自有/质押/借款/资管
+    terms           TEXT,                       -- 对赌/保底/回购条款
+    reason          TEXT,                       -- 披露的原因
+    control_step    INTEGER DEFAULT 0,          -- 0–5，控制权阶梯
+    endogenous      INTEGER DEFAULT 0,          -- 1=动作受股价/本链影响
+    doc_id          INTEGER,
+    source          TEXT NOT NULL DEFAULT '',
+    evidence_level  TEXT,
+    note            TEXT,
+    created_at      TEXT,
+    UNIQUE(code, actor, action, start_date, source)
+);
+CREATE INDEX IF NOT EXISTS idx_capital_code ON capital_action(code, start_date);
+CREATE INDEX IF NOT EXISTS idx_capital_scope ON capital_action(scope, industry);
+
 -- 采集源健康：不是研究数据，是排障数据。记录每个来源最近成功/失败、
 -- 连续失败次数和平均延迟。net_fetch.py 自动写，source-health 读。
 CREATE TABLE IF NOT EXISTS source_health (
@@ -3425,6 +3470,470 @@ def cmd_scenario_del(args):
     print(f"🗑  已删除情景 #{args.id}｜{r['kind']}｜{r['trigger'][:50]}")
 
 
+# ---------------------------------------------------------------- 产业资本
+
+CAPITAL_BUY = ("增持", "回购", "定增认购", "协议受让", "大宗受让", "举牌",
+               "要约", "员工持股", "注入")
+CAPITAL_SELL = ("减持", "质押", "可交换债", "解禁")
+CAPITAL_NEUTRAL = ("解押", "终止", "放弃", "下调", "分红", "合资", "并购",
+                   "新建", "退出", "扩产", "入股")
+CAPITAL_STATUSES = ("计划", "实施中", "完成", "终止", "失败")
+CAPITAL_WALLET_CN = {"industrial": "产业资本", "insider": "内部人",
+                     "company": "公司资本", "financial": "财务资本"}
+
+
+def _capital_wallet(actor_type, wallet):
+    """把主体类型映射到三个钱包；显式 wallet 优先。"""
+    if wallet:
+        return wallet
+    t = actor_type or ""
+    if any(k in t for k in ("实控人", "控股股东", "董监高", "高管", "员工持股", "董事")):
+        return "insider"
+    if any(k in t for k in ("产业集团", "国资", "产业基金", "同行", "上下游",
+                            "PE", "VC", "战投", "战略")):
+        return "industrial"
+    if "公司" in t:
+        return "company"
+    return "financial"
+
+
+def _capital_amount(row):
+    """金额（亿元）：优先 amount；否则股数（万股）× 价格（元）÷ 10000。"""
+    if row["amount"] is not None:
+        return float(row["amount"])
+    if row["shares"] is not None and row["price"] is not None:
+        return float(row["shares"]) * float(row["price"]) / 10000.0
+    return None
+
+
+def _capital_signed_amount(row):
+    """已实施口径的净额：计划/终止/失败不算；实施中按 progress 折算。"""
+    if row["related_party"]:
+        return 0.0
+    amt = _capital_amount(row)
+    if amt is None:
+        return 0.0
+    if row["status"] in ("计划", "终止", "失败"):
+        return 0.0
+    if row["status"] == "实施中" and row["progress_pct"]:
+        amt *= max(0.0, min(100.0, float(row["progress_pct"]))) / 100.0
+    d = (row["direction"] or "").lower()
+    return amt if d == "in" else (-amt if d == "out" else 0.0)
+
+
+def _capital_signed_pct(row):
+    if row["related_party"] or row["pct_float"] is None \
+            or row["status"] in ("计划", "终止", "失败"):
+        return 0.0
+    d = (row["direction"] or "").lower()
+    v = float(row["pct_float"])
+    return v if d == "in" else (-v if d == "out" else 0.0)
+
+
+def _capital_market_anchor(row):
+    """能代表「成交价」的锚：动作日市价优先；回购上限/计划价不算成交。"""
+    if row["mkt_price"] is not None:
+        return row["mkt_price"]
+    if row["price"] is not None and "上限" not in (row["price_kind"] or ""):
+        return row["price"]
+    return None
+
+
+def _capital_latest_price(conn, code):
+    """现价：优先 metric 的 close/price，退回 top_watch 的 raw_close（不复权）。"""
+    for key in ("close", "price", "收盘价"):
+        r = conn.execute(
+            "SELECT value,period FROM metric WHERE code=? AND metric_key=? "
+            "AND value IS NOT NULL ORDER BY period DESC LIMIT 1", (code, key)).fetchone()
+        if r and r["value"]:
+            return float(r["value"]), f"metric:{key}@{r['period']}"
+    r = conn.execute(
+        "SELECT close,raw_close,as_of FROM top_watch WHERE code=? "
+        "ORDER BY as_of DESC LIMIT 1", (code,)).fetchone()
+    if r:
+        v = r["raw_close"] if r["raw_close"] is not None else r["close"]
+        if v:
+            return float(v), f"top_watch@{r['as_of']}"
+    return None, None
+
+
+def _capital_state(acts, nets, price, stale, pledge):
+    """四值状态：背书/象征/背离/无信号。是状态，不是评分。"""
+    if not acts:
+        return "无信号", "12 个月内没有资本动作"
+    if any(a["action"] in ("终止", "放弃", "下调") for a in acts):
+        return "背离", "出现终止/放弃/下调"
+    if pledge is not None and pledge > 80:
+        return "背离", f"质押比例 {pledge:g}% > 80%"
+    net_amt = sum(v["amt"] for v in nets.values())
+    net_pct = sum(v["pct"] for v in nets.values())
+    if net_pct <= -1:
+        return "背离", f"12 个月净流出 {abs(net_pct):.2f}% 流通市值"
+    # 单一钱包大额流出不能被另一个钱包的流入掩盖
+    for w, label in (("insider", "内部人"), ("industrial", "产业资本")):
+        if nets.get(w, {}).get("pct", 0) <= -1:
+            return "背离", f"{label}净减持 {abs(nets[w]['pct']):.2f}% 流通市值（被其他钱包掩盖）"
+    buy = [a for a in acts if (a["direction"] or "").lower() == "in"]
+    pending = [a for a in buy
+               if a["status"] == "计划"
+               or (a["status"] == "实施中" and (a["progress_pct"] or 0) < 80)]
+    wallets = {a["wallet"] or _capital_wallet(a["actor_type"], None) for a in buy}
+    strong_single = any((a["pct_float"] or 0) >= 3 for a in buy
+                        if a["status"] == "完成")
+    price_ok = False
+    if price:
+        priced = [a for a in buy if _capital_market_anchor(a)]
+        if priced:
+            wsum = sum(_capital_amount(a) or 0 for a in priced)
+            if wsum > 0:
+                avg = sum((_capital_amount(a) or 0) * _capital_market_anchor(a)
+                          for a in priced) / wsum
+                price_ok = avg >= price * 0.9
+    if net_amt > 0 and net_pct >= 1 and (len(wallets) >= 2 or strong_single) \
+            and not pending and price_ok:
+        return "背书", ("净流入≥1%、≥2 个钱包或单笔≥3%、已完成、"
+                       "价格在现价 90% 以上")
+    if net_amt > 0:
+        why = []
+        if net_pct < 1:
+            why.append("强度不足 1%")
+        if len(wallets) < 2 and not strong_single:
+            why.append("仅单一钱包且单笔<3%")
+        if pending:
+            why.append("仍有计划未实施或进度<80%")
+        if price and not price_ok:
+            why.append("加权价低于现价 90%")
+        return "象征", "、".join(why) or "金额可忽略"
+    return "无信号", "净流入为 0 或无法计算"
+
+
+def cmd_capital_add(args):
+    conn = connect(args.db)
+    init_db(conn, quiet=True)
+    action = (args.action or "").strip()
+    if not action:
+        die("--action 必填（增持/减持/回购/定增认购/协议受让/举牌/质押/解禁/终止…）")
+    wallet = _capital_wallet(args.actor_type, args.wallet)
+    if args.direction:
+        direction = args.direction
+    elif action in ("减持",):
+        direction = "out"
+    elif action in CAPITAL_BUY:
+        direction = "in"
+    else:
+        direction = "neutral"
+    status = args.status or "计划"
+    if status not in CAPITAL_STATUSES:
+        die(f"--status 只收 {'/'.join(CAPITAL_STATUSES)}")
+    start = args.start or ""   # 空串而不是 NULL：让 UNIQUE 去重对「日期未知」也生效
+    amount = args.amount
+    if amount is None and args.shares is not None and args.price is not None:
+        amount = float(args.shares) * float(args.price) / 10000.0
+    conn.execute(
+        """INSERT INTO capital_action
+           (code,scope,industry,actor,wallet,actor_type,action,direction,instrument,
+            shares,amount,price,price_kind,mkt_price,discount_pct,pct_float,pct_total,
+            status,progress_pct,plan_ref,lockup_months,start_date,end_date,
+            counterparty,related_party,fund_source,terms,reason,control_step,
+            endogenous,doc_id,source,evidence_level,note,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(code,actor,action,start_date,source) DO UPDATE SET
+             wallet=excluded.wallet, actor_type=excluded.actor_type,
+             direction=excluded.direction, instrument=excluded.instrument,
+             shares=excluded.shares, amount=excluded.amount, price=excluded.price,
+             price_kind=excluded.price_kind, mkt_price=excluded.mkt_price,
+             discount_pct=excluded.discount_pct, pct_float=excluded.pct_float,
+             pct_total=excluded.pct_total, status=excluded.status,
+             progress_pct=excluded.progress_pct, plan_ref=excluded.plan_ref,
+             lockup_months=excluded.lockup_months, end_date=excluded.end_date,
+             counterparty=excluded.counterparty, related_party=excluded.related_party,
+             fund_source=excluded.fund_source, terms=excluded.terms,
+             reason=excluded.reason, control_step=excluded.control_step,
+             endogenous=excluded.endogenous, doc_id=excluded.doc_id,
+             evidence_level=excluded.evidence_level, note=excluded.note""",
+        (args.code, args.scope or "stock", args.industry, args.actor, wallet,
+         args.actor_type, action, direction, args.instrument,
+         args.shares, amount, args.price, args.price_kind, args.mkt_price,
+         args.discount_pct, args.pct_float, args.pct_total,
+         status, args.progress_pct, args.plan_ref, args.lockup_months,
+         start, args.end, args.counterparty,
+         1 if args.related_party else 0, args.fund_source, args.terms,
+         args.reason, args.control_step or 0, 1 if args.endogenous else 0,
+         args.doc_id, args.source or "", (args.level or "").upper() or None,
+         args.note, now()),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT id FROM capital_action WHERE code IS ? AND actor=? AND action=? "
+        "AND start_date IS ? AND source=?",
+        (args.code, args.actor, action, start, args.source or "")).fetchone()
+    cid = row["id"] if row else "?"
+    amt = f"{amount:.2f} 亿" if amount is not None else "金额缺"
+    pct = f"｜{args.pct_float:g}% 流通" if args.pct_float is not None else ""
+    print(f"💼 资本动作 #{cid}｜{args.code or '-'}｜{CAPITAL_WALLET_CN.get(wallet, wallet)}"
+          f"｜{args.actor} {action} {status}｜{direction}｜{amt}{pct}")
+
+
+def cmd_capital_set(args):
+    conn = connect(args.db)
+    init_db(conn, quiet=True)
+    r = conn.execute("SELECT * FROM capital_action WHERE id=?", (args.id,)).fetchone()
+    if not r:
+        die(f"资本动作 #{args.id} 不存在")
+    sets, p = [], []
+    for field, val in (("status", args.status), ("progress_pct", args.progress_pct),
+                       ("end_date", args.end), ("note", args.note),
+                       ("amount", args.amount), ("price", args.price)):
+        if val is not None:
+            sets.append(f"{field}=?")
+            p.append(val)
+    if not sets:
+        die("没有要修改的字段")
+    p.append(args.id)
+    conn.execute(f"UPDATE capital_action SET {','.join(sets)} WHERE id=?", p)
+    conn.commit()
+    new = conn.execute("SELECT status,progress_pct FROM capital_action WHERE id=?",
+                       (args.id,)).fetchone()
+    print(f"✅ 资本动作 #{args.id} 已更新｜{r['actor']} {r['action']}"
+          f"｜{r['status']} → {new['status']}"
+          + (f"（进度 {new['progress_pct']:g}%）" if new["progress_pct"] is not None else ""))
+
+
+def cmd_capital_list(args):
+    conn = connect(args.db)
+    init_db(conn, quiet=True)
+    sql, p = "SELECT * FROM capital_action WHERE 1=1", []
+    if args.code:
+        sql += " AND code=?"; p.append(args.code)
+    if args.scope:
+        sql += " AND scope=?"; p.append(args.scope)
+    if args.industry:
+        sql += " AND industry=?"; p.append(args.industry)
+    if args.wallet:
+        sql += " AND wallet=?"; p.append(args.wallet)
+    if args.direction:
+        sql += " AND direction=?"; p.append(args.direction)
+    if args.since:
+        sql += " AND COALESCE(end_date,start_date) >= ?"; p.append(args.since)
+    sql += " ORDER BY COALESCE(end_date,start_date) DESC, id DESC LIMIT ?"
+    p.append(args.limit)
+    rows = [dict(r) for r in conn.execute(sql, p).fetchall()]
+    if getattr(args, "json", False):
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return
+    if not rows:
+        print("（没有资本动作。用 capital-add 录入，或 collect.py --only capital 先采候选公告）")
+        return
+    for r in rows:
+        r["wallet_cn"] = CAPITAL_WALLET_CN.get(r["wallet"], r["wallet"] or "-")
+        r["amount_show"] = (f"{_capital_amount(r):.2f}" if _capital_amount(r) is not None else "-")
+        r["pct_show"] = (f"{r['pct_float']:g}" if r["pct_float"] is not None else "-")
+        r["price_show"] = (f"{r['price']:g}" if r["price"] is not None else "-")
+    print(f"💼 资本动作 {len(rows)} 条")
+    print_rows(rows, ["start_date", "code", "actor", "wallet_cn", "action", "direction",
+                      "amount_show", "pct_show", "price_show", "status", "plan_ref",
+                      "source", "evidence_level"], max_width=26)
+
+
+def cmd_capital_summary(args):
+    conn = connect(args.db)
+    init_db(conn, quiet=True)
+    code = args.code
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM capital_action WHERE code=? "
+        "ORDER BY COALESCE(end_date,start_date), id", (code,)).fetchall()]
+    price, price_src = _capital_latest_price(conn, code)
+    cutoff = (date.today() - timedelta(days=365)).isoformat()
+    win = [r for r in rows if (r.get("end_date") or r.get("start_date") or "") >= cutoff]
+
+    nets = {w: {"amt": 0.0, "pct": 0.0, "n": 0} for w in CAPITAL_WALLET_CN}
+    for r in win:
+        w = r["wallet"] or _capital_wallet(r["actor_type"], None)
+        if w not in nets:
+            nets[w] = {"amt": 0.0, "pct": 0.0, "n": 0}
+        nets[w]["amt"] += _capital_signed_amount(r)
+        nets[w]["pct"] += _capital_signed_pct(r)
+        nets[w]["n"] += 1
+    pledge = None
+    pr = conn.execute(
+        "SELECT value FROM metric WHERE code=? AND metric_key='pledge_ratio' "
+        "ORDER BY period DESC LIMIT 1", (code,)).fetchone()
+    if pr and pr["value"] is not None:
+        pledge = float(pr["value"])
+    stale = [r for r in rows if r["status"] == "计划"
+             and (r.get("start_date") or "") and r["start_date"] < cutoff]
+    state, why = _capital_state(win, nets, price, stale, pledge)
+
+    # 实施率：按 plan_ref 串计划→完成
+    def _done_amt(x):
+        amt = _capital_amount(x)
+        if amt is None or x["status"] not in ("完成", "实施中"):
+            return 0.0
+        if x["status"] == "实施中" and x["progress_pct"]:
+            amt *= max(0.0, min(100.0, float(x["progress_pct"]))) / 100.0
+        return amt
+
+    plans = {}
+    for r in rows:
+        if r["plan_ref"]:
+            plans.setdefault(r["plan_ref"], []).append(r)
+    impl = []
+    for ref, items in plans.items():
+        plan = next((x for x in items if x["status"] == "计划"), None)
+        if plan:
+            base = _capital_amount(plan)
+            done = sum(_done_amt(x) for x in items if x is not plan)
+        else:
+            # 计划行已推进/完成（状态就地更新）时，用同组最大金额当计划下限
+            base = max((_capital_amount(x) or 0) for x in items) or None
+            done = sum(_done_amt(x) for x in items)
+        ratio = (done / base * 100) if base else None
+        impl.append((ref, (plan or items[0])["action"], base, done, ratio))
+
+    data = {
+        "code": code, "as_of": today(), "price": price, "price_source": price_src,
+        "state": state, "state_why": why,
+        "net_12m": {w: {k: round(v, 4) if isinstance(v, float) else v
+                        for k, v in x.items()} for w, x in nets.items()},
+        "plans": [{"plan_ref": r, "action": a, "plan_amount": b,
+                   "done_amount": round(d, 4), "ratio_pct": (round(p, 1) if p is not None else None)}
+                  for r, a, b, d, p in impl],
+        "stale_plans": [{"id": r["id"], "actor": r["actor"], "action": r["action"],
+                         "start_date": r["start_date"]} for r in stale],
+        "actions": len(win), "pledge_ratio": pledge,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+
+    print(f"🏭 {code} 产业资本台账｜截至 {today()}｜12 个月窗口 {len(win)} 条")
+    print(f"   现价：{price:g} 元（{price_src}）" if price else "   现价：【缺口】库里没有 close/price，价格锚只能留空")
+    print(f"   资本状态：{state}　{why}")
+    print("\n① 12M 净流向（按钱包；负=净流出）")
+    for w in ("industrial", "insider", "company", "financial"):
+        x = nets.get(w)
+        if not x:
+            continue
+        print(f"   {CAPITAL_WALLET_CN[w]:<5} {x['amt']:+8.2f} 亿｜{x['pct']:+6.2f}% 流通｜{x['n']} 条")
+    total = sum(x["amt"] for x in nets.values())
+    total_pct = sum(x["pct"] for x in nets.values())
+    print(f"   {'合计':<5} {total:+8.2f} 亿｜{total_pct:+6.2f}% 流通")
+
+    print("\n② 实施率（已实施 ÷ 计划下限）")
+    if impl:
+        for ref, action, base, done, ratio in impl:
+            rs = f"{ratio:.0f}%" if ratio is not None else "无法判断（缺计划金额）"
+            print(f"   {ref}｜{action}｜计划 {base if base is not None else '?'} 亿"
+                  f" → 已实施 {done:.2f} 亿｜{rs}")
+    else:
+        print("   （没有带 plan_ref 的计划；计划/进展/完成各记一条并共用 plan_ref 才能算）")
+
+    print("\n③ 价格锚 vs 现价")
+    anchors = [r for r in win if (r["price"] or r["mkt_price"])]
+    if not anchors:
+        print("   【缺口】没有价格；capital-add 时补 --price / --mkt-price")
+    for r in anchors[:8]:
+        anchor = r["mkt_price"] or r["price"]
+        kind = "动作日市价" if r["mkt_price"] else (r["price_kind"] or "成交价")
+        gap = f"｜现价/锚 {price / anchor - 1:+.1%}" if price and anchor else ""
+        print(f"   {r['start_date'] or '-'}｜{r['actor'][:12]} {r['action']}"
+              f"｜{kind} {anchor:g} 元{gap}")
+
+    print("\n④ 锁定期/解禁日历（未来 12 个月）")
+    expiries = []
+    for r in rows:
+        base = r.get("end_date") or r.get("start_date")
+        if not base:
+            continue
+        if r["action"] == "解禁":
+            expiries.append((base, r, "解禁"))
+        elif r["lockup_months"]:
+            try:
+                d0 = date.fromisoformat(base[:10])
+                d1 = d0 + timedelta(days=int(r["lockup_months"]) * 30)
+                expiries.append((d1.isoformat(), r, f"{r['lockup_months']} 个月锁定到期"))
+            except Exception:
+                pass
+    future = [x for x in expiries if x[0] >= today()]
+    if not future:
+        print("   （无；或未录 lockup_months / 解禁动作）")
+    for day, r, label in sorted(future)[:8]:
+        print(f"   {day}｜{label}｜{r['actor'][:14]} {r['action']}"
+              + (f"｜{r['pct_float']:g}% 流通" if r["pct_float"] is not None else ""))
+
+    print("\n⑤ 矛盾/背离")
+    contra = []
+    if nets.get("company", {}).get("amt", 0) > 0 and nets.get("insider", {}).get("amt", 0) < 0:
+        contra.append("公司资本净流入、内部人净流出：左手回购、右手减持")
+    if any(r["action"] in ("终止", "放弃", "下调") for r in win):
+        contra.append("出现终止/放弃/下调：承诺没有走完")
+    if pledge is not None and pledge > 80:
+        contra.append(f"质押比例 {pledge:g}% > 80%：控制权风险")
+    if stale:
+        contra.append(f"{len(stale)} 条计划悬挂超过 12 个月（未实施）：注意时点后推")
+    if not contra:
+        print("   （未发现硬矛盾；仍要回原文看公告原因与接盘方）")
+    for c in contra:
+        print(f"   ⚠️ {c}")
+
+    print("\n⑥ 缺口与提示")
+    gaps = []
+    if price is None:
+        gaps.append("现价缺失：补 metric close/price 或跑 top_watch")
+    if any(_capital_amount(r) is None and r["status"] in ("完成", "实施中") for r in win):
+        gaps.append("有已完成动作缺金额/股数：回公告补 --amount 或 --shares+--price")
+    if any(r["status"] == "计划" and not r["plan_ref"] for r in win):
+        gaps.append("有孤立计划（无 plan_ref）：计划、进展、完成共用 plan_ref 才能算实施率")
+    if not gaps:
+        print("   （无硬缺口）")
+    for g in gaps:
+        print(f"   【缺口】{g}")
+    print("\n   读法：资本证据只能证伪，不能单独把档位升到 Ⅱ；"
+          "「拟/计划/上限」不得写成已实施，回购不是大股东增持。")
+
+
+def cmd_capital_industry(args):
+    conn = connect(args.db)
+    init_db(conn, quiet=True)
+    company = conn.execute("SELECT name,industry,peer_group FROM company WHERE code=?",
+                           (args.code,)).fetchone()
+    peers = []
+    if company and company["peer_group"]:
+        peers = [x.strip() for x in re.split(r"[,，;；\s]+", company["peer_group"]) if x.strip()]
+    industry = args.industry or (company["industry"] if company else None)
+    if not peers and not industry:
+        print("【缺口】没有同行清单：先 company --code <代码> --peers <代码1,代码2> "
+              "或 --industry <行业>。本命令不扫全市场。")
+        return
+    p, sub = [], []
+    if peers:
+        sub.append(f"code IN ({','.join('?' for _ in peers)})")
+        p.extend(peers)
+    if industry:
+        sub.append("(scope='industry' AND industry=?)")
+        p.append(industry)
+    # 同行个股动作（scope=stock）也算行业证据：谁在扩产、谁在减持，都是同行层的钱
+    sql = ("SELECT * FROM capital_action WHERE (" + " OR ".join(sub) + ")"
+           " ORDER BY COALESCE(end_date,start_date) DESC, id DESC LIMIT ?")
+    p.append(args.limit)
+    rows = [dict(r) for r in conn.execute(sql, p).fetchall()]
+    if getattr(args, "json", False):
+        print(json.dumps({"code": args.code, "industry": industry, "peers": peers,
+                          "actions": rows}, ensure_ascii=False, indent=2))
+        return
+    print(f"🏭 行业资本流向｜{industry or '-'}｜同行 {len(peers)} 家｜{len(rows)} 条")
+    if not rows:
+        print("（没有行业层动作。用 capital-add --scope industry --industry <行业> 录入；"
+              "同行资本开支是供给信号，不是行业利好）")
+        return
+    for r in rows:
+        r["amount_show"] = (f"{_capital_amount(r):.2f}" if _capital_amount(r) is not None else "-")
+    print_rows(rows, ["start_date", "code", "actor", "action", "amount_show",
+                      "status", "industry", "source", "evidence_level"], max_width=26)
+    print("\n   判读：新建=加供给 / 并购=减竞争 / 入股=锁量；"
+          "景气高点集中扩产是见顶信号，不是行业利好。见 references/15。")
+
+
 def _file_hash(path):
     """报告文件指纹：用于识别『同一份文件被重复归档』。"""
     try:
@@ -3514,6 +4023,21 @@ def capture_snapshot(conn, report_id, code):
             extra={"profit": sc["profit"], "pe": sc["pe"], "value": sc["value"],
                    "probability": sc["probability"],
                    "probability_note": sc["probability_note"]})
+
+    # 资本动作也进快照：下一版要回答「上次那条减持完成了吗、计划悬挂了没有」
+    for ca in conn.execute(
+            "SELECT * FROM capital_action WHERE code=? "
+            "ORDER BY COALESCE(end_date,start_date), id", (code,)).fetchall():
+        put("capital", f"capital:{ca['id']}", f"{ca['actor']}｜{ca['action']}",
+            status=ca["status"], num=ca["amount"],
+            text=f"{ca['start_date'] or ''}｜{ca['direction'] or ''}"
+                 f"｜{ca['pct_float'] if ca['pct_float'] is not None else ''}",
+            extra={"wallet": ca["wallet"], "action": ca["action"],
+                   "status": ca["status"], "direction": ca["direction"],
+                   "pct_float": ca["pct_float"], "price": ca["price"],
+                   "plan_ref": ca["plan_ref"], "level": ca["evidence_level"],
+                   "industry": ca["industry"], "scope": ca["scope"],
+                   "end": ca["end_date"], "start": ca["start_date"]})
 
     chains = conn.execute("SELECT * FROM chain WHERE code=?", (code,)).fetchall()
     for ch in chains:
@@ -3920,6 +4444,39 @@ def cmd_report_diff(args):
     for e in evs[:args.limit]:
         print(f"   {e['event_date']} [{e['evidence_level'] or '?'}] {e['title'][:64]}")
 
+    # ⑥b 资本动作（台账快照差异；不新增顶级编号，避免 ⑦ 归因位移）
+    capa = {k[1]: v for k, v in ma.items() if k[0] == "capital"}
+    capb = {k[1]: v for k, v in mb.items() if k[0] == "capital"}
+    print("\n⑥b 资本动作")
+    if not capa and not capb:
+        print("   （两版都没有资本动作快照）")
+    else:
+        c_add = [k for k in capb if k not in capa]
+        c_rem = [k for k in capa if k not in capb]
+        c_mov = []
+        for k in capa:
+            if k not in capb:
+                continue
+            x, y = capa[k], capb[k]
+            if x["status"] != y["status"] or (x["num"] or 0) != (y["num"] or 0):
+                c_mov.append((k, x, y))
+        print(f"   变化 {len(c_mov)} 条／新增 {len(c_add)}／删除 {len(c_rem)}")
+        for k, x, y in c_mov:
+            ex, ey = _extra(x), _extra(y)
+            money = ""
+            if x["num"] is not None and y["num"] is not None and x["num"] != y["num"]:
+                money = f"｜{x['num']:g} → {y['num']:g} 亿"
+            print(f"   · {y['label'] or k}｜{x['status'] or '-'} → {y['status'] or '-'}"
+                  f"｜{ey.get('wallet') or '-'}｜{ey.get('pct_float') or '-'}%{money}")
+        for k in c_add:
+            y = capb[k]
+            ey = _extra(y)
+            print(f"   + 新增 {y['status'] or '-'}｜{y['label'] or k}"
+                  f"｜{ey.get('wallet') or '-'}｜{ey.get('pct_float') or '-'}%")
+        for k in c_rem:
+            x = capa[k]
+            print(f"   - 本版未再登记：{x['label'] or k}｜{x['status'] or '-'}")
+
     # ⑦ 归因
     dlo = _water(conn, a, "doc")
     dhi = _water(conn, b, "doc")
@@ -4186,6 +4743,44 @@ def cmd_report_trend(args):
     if len(rows) > args.limit:
         print(f"   …另有 {len(rows) - args.limit} 项")
 
+    # 资本轨迹：状态序列 + 计划悬挂
+    cap_keys, seen = [], set()
+    for m in maps:
+        for k, v in m.items():
+            if k[0] == "capital" and k[1] not in seen:
+                seen.add(k[1])
+                cap_keys.append(k[1])
+    if cap_keys:
+        cmarks = {"计划": "○", "实施中": "◐", "完成": "✓", "终止": "✗", "失败": "×"}
+        print("\n⑥ 资本轨迹（○计划 ◐实施中 ✓完成 ✗终止 ×失败 · 当时未登记）")
+        head = "".join(_pad("#" + str(r["id"]), 7, right=True) for r in reps)
+        print(f"   {_pad('动作', 36)}{head}")
+        stale, flips = [], []
+        for k in cap_keys:
+            cells, prev, nflip, present, last = [], None, 0, 0, None
+            name = k
+            for m in maps:
+                v = m.get(("capital", k))
+                if not v:
+                    cells.append(_pad("·", 7, right=True))
+                    continue
+                present += 1
+                name = (v["label"] or name)[:32]
+                cells.append(_pad(cmarks.get(v["status"], "?"), 7, right=True))
+                if prev is not None and v["status"] != prev:
+                    nflip += 1
+                prev, last = v["status"], v["status"]
+            print(f"   {_pad(name, 36)}{''.join(cells)}")
+            if last == "计划" and present >= 2:
+                stale.append(name)
+            if nflip >= 2:
+                flips.append(name)
+        if stale:
+            print(f"   计划悬挂：{'、'.join(stale[:4])}——连续多版都是「计划」，"
+                  f"形式上一直拟，实质没有；按计划悬挂处理，别写成「推进中」")
+        if flips:
+            print(f"   反复横跳：{'、'.join(flips[:4])}——状态来回变，说明动作本身或口径没定清")
+
 
 
 def cmd_reports(args):
@@ -4280,8 +4875,8 @@ def cmd_stats(args):
     tables = {}
     for tbl in ("company", "document", "metric", "metric_obs", "event", "thesis",
                 "thesis_check", "tracking", "condition", "condition_check", "falsifier",
-                "base_rate", "scenario", "chain", "chain_node", "chain_check",
-                "report", "report_snapshot", "source_health"):
+                "base_rate", "scenario", "top_watch", "capital_action", "chain",
+                "chain_node", "chain_check", "report", "report_snapshot", "source_health"):
         try:
             tables[tbl] = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
         except sqlite3.OperationalError:
@@ -4307,8 +4902,8 @@ def cmd_stats(args):
 EXPORT_TABLES = (
     "company", "document", "metric", "metric_obs", "event", "thesis", "thesis_check",
     "tracking", "condition", "condition_check", "falsifier", "base_rate",
-    "scenario", "top_watch", "chain", "chain_node", "chain_check", "report",
-    "report_snapshot",
+    "scenario", "top_watch", "capital_action", "chain", "chain_node",
+    "chain_check", "report", "report_snapshot",
 )
 
 
@@ -4335,7 +4930,7 @@ def cmd_export(args):
         else:
             rows = conn.execute(f"SELECT * FROM {tbl}")
         data[tbl] = [dict(r) for r in rows]
-    payload = {"schema_version": 7, "exported_at": now(), "data": data}
+    payload = {"schema_version": 8, "exported_at": now(), "data": data}
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2, default=str)
     print(f"✅ 已导出 {args.out}｜{sum(len(v) for v in data.values())} 条记录")
@@ -4682,7 +5277,7 @@ def cmd_chain_timeline(args):
 def cmd_pending(args):
     """列出待验证的事件与未收敛的论点——下次分析的第一站。
 
-    `--json` 输出与人类可读版相同的七组数据，供 agent 巡检。
+    `--json` 输出与人类可读版相同的八组数据，供 agent 巡检。
     """
     conn = connect(args.db)
     init_db(conn, quiet=True)
@@ -4717,6 +5312,13 @@ def cmd_pending(args):
            WHERE triggered=0 AND due_date IS NOT NULL AND due_date <= date('now')
            ORDER BY due_date LIMIT 30"""
     )]
+    capital_stale = [dict(r) for r in conn.execute(
+        """SELECT id, code, actor, action, start_date, plan_ref, status
+           FROM capital_action
+           WHERE status='计划' AND start_date IS NOT NULL
+             AND start_date <= date('now','-365 day')
+           ORDER BY start_date LIMIT 20"""
+    )]
     conflicts = []
     for g in _metric_verify_groups(conn):
         if g["status"] not in ("conflict", "unit"):
@@ -4737,6 +5339,7 @@ def cmd_pending(args):
                 "tracking_breached": len(tracking), "chain_due": len(chain_due),
                 "conditions_blocking": len(conditions),
                 "falsifiers_due": len(falsifiers), "metric_conflicts": len(conflicts),
+                "capital_stale_plans": len(capital_stale),
             },
             "events": events,
             "theses": theses,
@@ -4745,6 +5348,7 @@ def cmd_pending(args):
             "conditions_blocking": conditions,
             "falsifiers_due": falsifiers,
             "metric_conflicts": conflicts,
+            "capital_stale_plans": capital_stale,
         }, ensure_ascii=False, indent=2))
         return
 
@@ -4776,6 +5380,13 @@ def cmd_pending(args):
         print(f"   [{c['label']}] {c['code']} {c['key']} @ {c['period']}｜{obs}")
         print("      → 先查口径；未解决前把结论标 ?，不要硬取一个值")
 
+    print("\n⑧ 产业资本：计划悬挂（公告了但 12 个月零实施）")
+    print_rows(capital_stale, ["code", "actor", "action", "start_date", "plan_ref"],
+               max_width=34)
+    if capital_stale:
+        print("   → 计划只证明意图。用 capital-set 补进度/终止，或写进反证；"
+              "连续多版悬挂就是「时点后推」的资本版")
+
 def cmd_index(args):
     """全库总览：每家公司最新档位、空窗、未满足条件、越界与到期复检。
 
@@ -4790,7 +5401,7 @@ def cmd_index(args):
            UNION SELECT code FROM thesis UNION SELECT code FROM chain
            UNION SELECT code FROM condition UNION SELECT code FROM falsifier
            UNION SELECT code FROM tracking UNION SELECT code FROM scenario
-           UNION SELECT code FROM base_rate""") if r["code"]}
+           UNION SELECT code FROM base_rate UNION SELECT code FROM capital_action""") if r["code"]}
     if args.code:
         codes &= {args.code}
         if not codes:
@@ -4983,7 +5594,8 @@ def cmd_gap(args):
     codes = [r["code"] for r in conn.execute(
         """SELECT code FROM company UNION SELECT code FROM report
            UNION SELECT code FROM document UNION SELECT code FROM metric
-           UNION SELECT code FROM thesis UNION SELECT code FROM chain""")]
+           UNION SELECT code FROM thesis UNION SELECT code FROM chain
+           UNION SELECT code FROM capital_action""")]
     codes = sorted({c for c in codes if c})
     if args.code:
         codes = [c for c in codes if c == args.code] or [args.code]
@@ -5426,6 +6038,81 @@ def build_parser():
     c = sub.add_parser("scenario-del", help="删除一个情景")
     c.add_argument("--id", type=int, required=True)
     c.set_defaults(func=cmd_scenario_del)
+
+    c = sub.add_parser("capital-add", help="登记一条资本动作（增持/减持/回购/定增/质押…）")
+    c.add_argument("--code")
+    c.add_argument("--scope", choices=["stock", "industry"], default="stock")
+    c.add_argument("--industry")
+    c.add_argument("--actor", required=True, help="主体全称")
+    c.add_argument("--wallet", choices=["industrial", "insider", "company", "financial"],
+                   help="三个钱包；不给则按 --actor-type 推断")
+    c.add_argument("--actor-type", dest="actor_type")
+    c.add_argument("--action", required=True,
+                   help="增持/减持/回购/定增认购/协议受让/举牌/质押/解禁/终止/放弃/注入…")
+    c.add_argument("--direction", choices=["in", "out", "neutral"],
+                   help="不给则按动作推断")
+    c.add_argument("--instrument")
+    c.add_argument("--shares", type=float, help="万股")
+    c.add_argument("--amount", type=float, help="亿元；缺省时用 股数×价格 计算")
+    c.add_argument("--price", type=float, help="成交价/上限/发行价/授予价")
+    c.add_argument("--price-kind", dest="price_kind")
+    c.add_argument("--mkt-price", dest="mkt_price", type=float, help="动作日市价")
+    c.add_argument("--discount-pct", dest="discount_pct", type=float)
+    c.add_argument("--pct-float", dest="pct_float", type=float, help="占流通股 %%")
+    c.add_argument("--pct-total", dest="pct_total", type=float, help="占总股本 %%")
+    c.add_argument("--status", choices=list(CAPITAL_STATUSES))
+    c.add_argument("--progress-pct", dest="progress_pct", type=float)
+    c.add_argument("--plan-ref", dest="plan_ref", help="公告编号，串计划→进展→完成")
+    c.add_argument("--lockup-months", dest="lockup_months", type=int)
+    c.add_argument("--start", help="开始日期 YYYY-MM-DD")
+    c.add_argument("--end", help="结束日期 YYYY-MM-DD")
+    c.add_argument("--counterparty", help="对手方/受让方")
+    c.add_argument("--related-party", dest="related_party", action="store_true",
+                   help="关联方（算净额时剔除）")
+    c.add_argument("--fund-source", dest="fund_source", help="自有/质押/借款/资管")
+    c.add_argument("--terms", help="对赌/保底/回购条款")
+    c.add_argument("--reason", help="披露的原因")
+    c.add_argument("--control-step", dest="control_step", type=int, default=0,
+                   help="控制权阶梯 0–5")
+    c.add_argument("--endogenous", action="store_true", help="动作受股价/本链影响")
+    c.add_argument("--doc-id", dest="doc_id", type=int)
+    c.add_argument("--source")
+    c.add_argument("--level", choices=["A", "B", "C", "D", "E"])
+    c.add_argument("--note")
+    c.set_defaults(func=cmd_capital_add)
+
+    c = sub.add_parser("capital-set", help="更新资本动作状态/进度（留痕）")
+    c.add_argument("--id", type=int, required=True)
+    c.add_argument("--status", choices=list(CAPITAL_STATUSES))
+    c.add_argument("--progress-pct", dest="progress_pct", type=float)
+    c.add_argument("--end")
+    c.add_argument("--amount", type=float)
+    c.add_argument("--price", type=float)
+    c.add_argument("--note")
+    c.set_defaults(func=cmd_capital_set)
+
+    c = sub.add_parser("capital-list", help="列出资本动作")
+    c.add_argument("--code")
+    c.add_argument("--scope", choices=["stock", "industry"])
+    c.add_argument("--industry")
+    c.add_argument("--wallet", choices=["industrial", "insider", "company", "financial"])
+    c.add_argument("--direction", choices=["in", "out", "neutral"])
+    c.add_argument("--since")
+    c.add_argument("--limit", type=int, default=50)
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=cmd_capital_list)
+
+    c = sub.add_parser("capital-summary", help="资本台账六块：净流向/实施率/价格锚/解禁/背离/缺口")
+    c.add_argument("--code", required=True)
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=cmd_capital_summary)
+
+    c = sub.add_parser("capital-industry", help="行业层资本流向（用 peer_group，不扫全市场）")
+    c.add_argument("--code", required=True)
+    c.add_argument("--industry")
+    c.add_argument("--limit", type=int, default=30)
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=cmd_capital_industry)
 
     c = sub.add_parser("save-report", help="归档报告结论（四档逻辑状态，不评分）")
     c.add_argument("--code")

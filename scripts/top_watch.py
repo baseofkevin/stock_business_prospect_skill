@@ -1781,7 +1781,7 @@ def _md_cell(v):
 
 
 def render_markdown(r):
-    """输出可直接粘进报告第十三节的 Markdown 片段（含边界声明）。"""
+    """输出可直接粘进报告第十四节的 Markdown 片段（含边界声明）。"""
     basis = "前复权" if r.get("price_basis") == "qfq" else "不复权"
     raw = r.get("raw_close")
     raw_txt = ""

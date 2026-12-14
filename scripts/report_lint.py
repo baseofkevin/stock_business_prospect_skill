@@ -19,6 +19,10 @@
   W7 没有基率对照，也没有写「未取得失败者基率」
   W8 写了情景/概率，但没有标「未校准主观概率」
   W9 判 Ⅱ/Ⅲ 却没写「本判断的失效前提」——说得出在什么条件下认错，判断才可检验
+  W10 产业资本动作缺主体/金额或股数/日期（资本三要素）
+  W11 把「拟/计划/上限」写成已实施（计划≠实施、回购≠增持）
+  W12 判 Ⅱ 但资本台账出现背离（减持/终止/放弃/净流出）
+  W13 库里有资本动作，报告却没有「产业资本」节
 
 用法：
     python3 scripts/report_lint.py --md report/src/300470-中密控股-商业前景.md
@@ -37,6 +41,7 @@ import json
 import os
 import re
 import sys
+from datetime import date, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -68,8 +73,9 @@ def strip_code(md: str) -> str:
 
 
 def find_section(lines, keyword):
+    """只匹配二级标题（##），不把 ### 子标题当成章节起点。"""
     for i, line in enumerate(lines):
-        if line.lstrip().startswith("##") and keyword in line:
+        if re.match(r"^##(?!#)\s", line.lstrip()) and keyword in line:
             return i
     return -1
 
@@ -266,6 +272,63 @@ def lint_text(md: str, db_ctx=None):
                 r"\d+\s*(?:个)?\s*样本|\d+(?:\.\d+)?\s*%|成功率", body):
             add("warn", "W7", "「基率对照」章节没有样本数/成功率，"
                               "也没有写「未取得失败者基率」")
+
+    # W10/W11 产业资本的文本纪律（不需要库）
+    ci = find_section(lines, "产业资本")
+    cap_body = ""
+    if ci >= 0:
+        body = []
+        for line in lines[ci + 1:]:
+            if re.match(r"^##(?!#)\s", line.lstrip()):
+                break
+            body.append(line)
+        cap_body = "\n".join(body)
+        rows = [x for x in body if x.strip().startswith("|")
+                and not re.match(r"^\|[\s:\-|]+\|$", x.strip())]
+        data_rows = [x for x in rows
+                     if not any(k in x for k in ("日期", "主体", "方式"))]
+        empty = [x for x in data_rows if x.strip("| \t") and not re.search(r"\d", x)]
+        if empty:
+            add("warn", "W10", f"产业资本表有 {len(empty)} 行没有数字：资本动作至少要有"
+                               f"金额/股数、比例或日期，否则无法判断强度")
+        if not re.search(r"\d{4}[-/]\d{1,2}", cap_body):
+            add("warn", "W10", "产业资本节没有任何日期：无法判断这是哪一期的事实")
+        if not re.search(r"(亿|万|%|股|元)", cap_body):
+            add("warn", "W10", "产业资本节没有任何金额/股数/比例：等于只写了故事")
+
+    for m in re.finditer(r"拟(?:增持|减持|回购|定增|向特定对象发行)[^。；\n]{0,60}", md):
+        seg = m.group(0)
+        if re.search(r"已(?:增持|减持|回购|完成|实施)", seg):
+            add("warn", "W11", f"「计划」与「已实施」写在同一句：{seg[:46]}…"
+                               "——计划只证明意图，等完成公告再写已发生")
+    if re.search(r"回购[^。\n]{0,24}(?:上限|不超过)\s*\d", md) \
+            and "实施率" not in md and "已回购" not in md:
+        add("warn", "W11", "回购只写了上限/不超过，没有实施率或已回购金额——"
+                           "上限是意愿，不是实际")
+
+    # W12/W13 需要库：资本台账与档位/章节的一致性
+    if db_ctx:
+        conn, code = db_ctx
+        caps = [dict(r) for r in conn.execute(
+            "SELECT * FROM capital_action WHERE code=? ORDER BY id", (code,)).fetchall()]
+        if caps:
+            if ci < 0:
+                add("warn", "W13", f"库里有 {len(caps)} 条资本动作，报告却没有"
+                                   f"「产业资本」节——行为证据没进正文")
+            cutoff = (date.today() - timedelta(days=365)).isoformat()
+            win = [c for c in caps if (c.get("end_date") or c.get("start_date") or "") >= cutoff]
+            if verdict == "Ⅱ":
+                if any(c["action"] in ("终止", "放弃", "下调") for c in win):
+                    add("warn", "W12", "结论判 Ⅱ，但资本台账出现终止/放弃/下调；"
+                                       "资本背离可以降档，不能只用基本面升级")
+                net_pct = sum(P._capital_signed_pct(c) for c in win)
+                if net_pct <= -1:
+                    add("warn", "W12", f"结论判 Ⅱ，但 12 个月资本净流出 {abs(net_pct):.1f}% "
+                                       f"流通市值；先解释这个背离，再谈条件齐备")
+                if re.search(r"(因|由于|基于)[^。\n]{0,24}(增持|回购|定增|战投|举牌)"
+                             r"[^。\n]{0,24}(上调|升至|改判)[^。\n]{0,8}Ⅱ", plain):
+                    add("warn", "W12", "疑似用资本动作单独把档位升到 Ⅱ；"
+                                       "资本证据只能证伪，不能单独证实")
 
     info = {"verdict": verdict, "errors": sum(1 for p in problems if p["level"] == "error"),
             "warnings": sum(1 for p in problems if p["level"] == "warn")}

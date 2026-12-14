@@ -266,6 +266,37 @@ def fetch_cninfo_inquiry(code, since, limit):
     return merged[:limit]
 
 
+CAPITAL_KEYWORDS = (
+    "增持", "减持", "回购", "权益变动", "要约", "协议转让",
+    "向特定对象发行", "员工持股", "股权激励", "质押", "解除质押",
+    "对外投资", "产业基金", "收购",
+)
+
+
+def fetch_cninfo_capital(code, since, limit):
+    """巨潮资本动作候选：增持/减持/回购/定增/权益变动/质押/激励/并购。
+
+    只负责把「可能含资本动作」的公告原文捞回来，**不做结构化**——主体、
+    金额、价格、约束、状态必须回原文核对后用 capital-add 录入。关键词多，
+    每个只取少量再用 URL 去重；漏掉的用 discover 补。
+    """
+    org, name = cninfo_org(code)
+    if not org:
+        return []
+    merged, seen = [], set()
+    per_kw = max(6, min(limit, 12))
+    for kw in CAPITAL_KEYWORDS:
+        js, _ = _cninfo_query(code, since, per_kw, "fulltext", searchkey=kw)
+        for it in _cninfo_items(js, code, name, since, per_kw,
+                                "announcement", "巨潮·资本动作", tag=kw):
+            if it["url"] in seen:
+                continue
+            seen.add(it["url"])
+            merged.append(it)
+    merged.sort(key=lambda x: x.get("date") or "", reverse=True)
+    return merged[:limit]
+
+
 # ---------------------------------------------------------------- 适配器：价格
 
 def fetch_sina_futures(sym, divisor=1.0):
@@ -317,6 +348,7 @@ DOC_ADAPTERS = {
                                                           category="category_ndbg_szsh;category_bndbg_szsh;category_yjdbg_szsh;category_sjdbg_szsh;"),
     "cninfo_research": fetch_cninfo_research,
     "cninfo_inquiry": fetch_cninfo_inquiry,
+    "cninfo_capital": fetch_cninfo_capital,
 }
 
 # ---------------------------------------------------------------- 适配器：财务
@@ -679,8 +711,8 @@ def main():
                     help="一致预期拉最近几个预测年度（默认 4）")
     ap.add_argument("--force", action="store_true",
                     help="覆盖已有的 A 级/手工财务指标（默认不覆盖）")
-    ap.add_argument("--only", help="ann / research / inquiry / finance / consensus / price，"
-                                   "逗号分隔；默认 ann,price")
+    ap.add_argument("--only", help="ann / research / inquiry / capital / finance / "
+                                   "consensus / price，逗号分隔；默认 ann,price")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--list", action="store_true", help="看配置里有哪些公司")
     ap.add_argument("--insecure", action="store_true",
@@ -739,6 +771,8 @@ def main():
             doc_sources.append("cninfo_research")
         if "inquiry" in only:
             doc_sources.append("cninfo_inquiry")
+        if "capital" in only:
+            doc_sources.append("cninfo_capital")
         if doc_sources:
             seen_titles = set()
             for name in dict.fromkeys(doc_sources):
@@ -771,6 +805,10 @@ def main():
                               f" {it.get('date') or '—'} {str(it.get('title'))[:52]}")
                     elif k == "fail":
                         print(f"     ⚠️  {str(it.get('title'))[:40]}｜{r}")
+
+        if "capital" in only:
+            print("   💼 资本公告只到候选层：主体/金额/价格/状态回原文核对后 "
+                  "prospect_db.py capital-add 结构化；别把「拟/上限」当已实施")
 
         if "price" in only:
             for e in c["price"]:

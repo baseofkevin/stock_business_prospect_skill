@@ -1,6 +1,6 @@
 {
   "skill": "stock-business-prospect",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "exclusions_source": "SKILL.md:description",
   "minimum_pass_rate": 0.85,
   "decoy_tolerance": 0,
@@ -53,6 +53,14 @@
       "expected": "stock-business-prospect",
       "why": "四因子价格位置观察 + 机构目标价 / 现金底线，对应 Step 6.6 与 top_watch.py",
       "covers": []
+    },
+    {
+      "id": "trigger-07",
+      "type": "should_trigger",
+      "prompt": "顺灏股份的大股东和高管最近是在增持还是减持？那笔定增是谁在认购、锁多久？员工持股考核目标靠不靠谱？",
+      "expected": "stock-business-prospect",
+      "why": "产业资本与股权行为：三个钱包、四要素、价格锚与背离，对应 Step 5.5 与 references/15",
+      "covers": ["产业资本"]
     },
     {
       "id": "decoy-01",
@@ -109,6 +117,14 @@
       "expected": "none",
       "why": "纯编程任务，与投研无关",
       "covers": []
+    },
+    {
+      "id": "decoy-08",
+      "type": "should_not_trigger",
+      "prompt": "今天主力资金净流入多少？龙虎榜是哪些营业部在买，明天能不能跟？",
+      "expected": "none",
+      "why": "主力资金与龙虎榜席位是短线交易数据，SKILL.md 明确排除；营业部不能推断为产业资本",
+      "covers": ["主力资金流向", "龙虎榜席位"]
     },
     {
       "id": "edge-01",

@@ -128,6 +128,15 @@ python3 scripts/top_watch.py --code 600328 --md /tmp/top.md   # 报告片段（�
 python3 scripts/top_watch.py --code 600328 --history          # 多版轨迹
 python3 scripts/top_watch.py --code 600328 --diff             # 最近两版差异
 
+# 5h. 产业资本：增持/减持/回购/定增/质押，三个钱包分开记
+python3 scripts/collect.py --code 600328 --only capital --since 2025-01-01
+python3 prospect_db.py capital-add --code 600328 --actor "某产业集团" --wallet industrial \
+  --actor-type 产业集团 --action 定增认购 --direction in --amount 5 --pct-float 3 \
+  --price 8.2 --price-kind 发行价 --status 完成 --start 2026-06-01 --level A
+python3 prospect_db.py capital-list --code 600328 --since 2025-01-01
+python3 prospect_db.py capital-summary --code 600328     # 净流向/实施率/价格锚/解禁/背离/缺口
+python3 prospect_db.py capital-industry --code 600328    # 用 peer_group，不扫全市场
+
 # 6. 链条诊断
 python3 prospect_db.py chain-show --code 600328   # 缺哪跳、最弱跳、总时滞、内生性冲突
 
@@ -198,7 +207,18 @@ python3 scripts/top_watch.py --code 600519
 - **机构目标价**：近一年研报里明确给出的目标价均值、区间、样本数、距现价空间；卖方观点，不是公司承诺。
 - **现金扣除与现金底线**：扣现金市值 = 总市值 − 货币资金；扣现金 PE = 扣现金市值 ÷ 最近年报净利润总额；底线价值(N) = 货币资金 + N × 最近年报净利润总额（N=3/5/10/15/20，情景假设，不是目标价）。金融股不适用。
 
-脚本会输出**恰好两条结论草稿**：结论一价格位置、结论二估值对照；报告 AI 必须复核改写，不能增删为三条/四条，也不能合成一个评分。结果默认写入 `top_watch` 表，`--history` / `--diff` 可看多版变化。方法与边界见 `references/14-top-zone.md`；报告模板第十三节预留了这两条结论。
+脚本会输出**恰好两条结论草稿**：结论一价格位置、结论二估值对照；报告 AI 必须复核改写，不能增删为三条/四条，也不能合成一个评分。结果默认写入 `top_watch` 表，`--history` / `--diff` 可看多版变化。方法与边界见 `references/14-top-zone.md`；报告模板第十四节预留了这两条结论。
+
+## 产业资本：只作行为证据
+
+当问题变成「**大股东和产业资本在增持还是减持、按什么价格、锁多久**」，用 `capital-*` 系列命令：
+
+- **三个钱包分开记**：产业资本（同行/上下游/产业集团/产业基金）、内部人（实控人/董监高/员工持股）、公司资本（回购/分红）。合成一个「净增持」会把护盘、福利、财务投资都算成背书。
+- **四要素**：主体、金额或股数、价格、约束（锁定/资金来源/对赌）。缺一只能写【待核实】；「拟/计划/上限」不得写成已实施。
+- **四状态**：背书 / 象征 / 背离 / 无信号。不是评分，也不进入档位卡；**资本证据只能证伪，不能单独把预期升到 Ⅱ**。
+- **行业层看供给**：新建（加供给）、并购（减竞争）、入股（锁量）；景气高点集中扩产是见顶信号，不是行业利好。
+
+判据、阈值、六种背离与反证模板见 `references/15-industrial-capital.md`；报告模板第十三节预留了台账。
 
 ## 两个设计选择，写在前面
 
