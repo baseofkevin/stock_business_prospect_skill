@@ -23,6 +23,7 @@
   W11 把「拟/计划/上限」写成已实施（计划≠实施、回购≠增持）
   W12 判 Ⅱ 但资本台账出现背离（减持/终止/放弃/净流出）
   W13 库里有资本动作，报告却没有「产业资本」节
+  W14 写了五年规划/产业浪潮/未来爆发，却没有落到公司收入/订单/产能或暴露度
 
 用法：
     python3 web/manage.py lint --code 300470      # 直接检查报告库里的最新版（正式流程）
@@ -258,7 +259,7 @@ def lint_text(md: str, db_ctx=None):
         if (not (body_ok or has_phrase)) or placeholder:
             add("warn", "W9", "结论判 Ⅱ/Ⅲ，但没有可用的「本判断的失效前提」："
                               "说出档位依赖的假设、自己最没把握的那条、什么条件下会推翻它；"
-                              "写成「暂无」不算写了（模板第九节）")
+                              "写成「暂无」不算写了（模板第十节）")
 
     # W7 基率对照
     bi = next((i for i, l in enumerate(lines)
@@ -274,7 +275,7 @@ def lint_text(md: str, db_ctx=None):
             add("warn", "W7", "「基率对照」章节没有样本数/成功率，"
                               "也没有写「未取得失败者基率」")
 
-    # W10/W11 产业资本的文本纪律（不需要库）
+    # W10/W11/W14 产业资本与赛道的文本纪律（不需要库）
     ci = find_section(lines, "产业资本")
     cap_body = ""
     if ci >= 0:
@@ -296,6 +297,11 @@ def lint_text(md: str, db_ctx=None):
             add("warn", "W10", "产业资本节没有任何日期：无法判断这是哪一期的事实")
         if not re.search(r"(亿|万|%|股|元)", cap_body):
             add("warn", "W10", "产业资本节没有任何金额/股数/比例：等于只写了故事")
+
+    if cap_body and re.search(r"十五五|五年规划|产业浪潮|未来产业|未来爆发", cap_body):
+        if not re.search(r"暴露|收入占比|毛利占比|营收占比|订单|中标|产能", cap_body):
+            add("warn", "W14", "产业资本节写了五年规划/产业浪潮/未来爆发，但没有公司"
+                               "收入/毛利/订单/产能或暴露度——政策标签不等于公司受益")
 
     for m in re.finditer(r"拟(?:增持|减持|回购|定增|向特定对象发行)[^。；\n]{0,60}", md):
         seg = m.group(0)

@@ -549,7 +549,12 @@ def cash_valuation(annual, quote, close, industry="", name=""):
       · 底线价值(N) = 货币资金 + N × 最近年报净利润总额；
       · 年限 N 是情景假设，不是目标价；金融股不适用。
     """
-    if any(k in f"{industry} {name}" for k in FINANCIAL_KEYWORDS):
+    # 保险 IT / 金融 IT 是软件服务，不是金融机构；不能用“保险”二字误伤。
+    ind = industry or ""
+    is_fin_ind = (any(k in ind for k in FINANCIAL_KEYWORDS)
+                  and not any(x in ind for x in ("IT", "软件", "信息技术", "科技", "服务")))
+    is_fin_name = any(k in (name or "") for k in FINANCIAL_KEYWORDS)
+    if is_fin_ind or is_fin_name:
         return {"applicable": False, "reason": "金融股不适用（现金与利润口径不同）",
                 "anchors": []}
     latest = annual[-1] if annual else None
@@ -1781,13 +1786,15 @@ def _md_cell(v):
 
 
 def render_markdown(r):
-    """输出可直接粘进报告第十四节的 Markdown 片段（含边界声明）。"""
+    """输出可直接粘进报告第十四、十五节的 Markdown 片段（含边界声明）。"""
     basis = "前复权" if r.get("price_basis") == "qfq" else "不复权"
     raw = r.get("raw_close")
     raw_txt = ""
     if raw is not None and abs((raw or 0) - (r.get("close") or 0)) > 0.005:
         raw_txt = f" ｜ 不复权 **{_fmt_px(raw)}**"
     parts = [
+        "## 十四、价格位置观察（四因子，仅状态）",
+        "",
         f"> 基准日 **{r.get('date') or '—'}** ｜ 收盘（{basis}） "
         f"**{_fmt_px(r.get('close'))}**{raw_txt} ｜ "
         f"距 250 日高点 **{fmt_pct(r.get('pos250'))}**"
@@ -1812,12 +1819,26 @@ def render_markdown(r):
         f"> {_md_cell(s.get('caveat'))}",
     ]
 
+    cons = r.get("conclusions") or []
+    price_concl = next((c for c in cons if (c.get("title") or "") == "价格位置"), None)
+    if price_concl:
+        parts += [
+            "",
+            f"### 结论一：{_md_cell(price_concl.get('title'))}",
+            "",
+            _md_cell(price_concl.get("text")),
+            "",
+            "> 结论一只写价格位置；估值对照见第十五节结论二。",
+        ]
+
     vals = r.get("valuations") or {}
     target = vals.get("target") or {}
     cash = vals.get("cash") or {}
     parts += [
         "",
-        "**估值对照（两条，不参与四因子的警示计数）**",
+        "## 十五、估值对照：机构目标价与现金底线（仅状态）",
+        "",
+        "**两条对照，不参与四因子计数**",
         "",
         "| 口径 | 数值 | 一句话解读 |",
         "|---|---|---|",
@@ -1878,14 +1899,17 @@ def render_markdown(r):
     if r.get("warnings"):
         parts += ["", "数据与口径提示：", ""]
         parts += [f"- {_md_cell(w)}" for w in r["warnings"]]
-    cons = r.get("conclusions") or []
+    val_concl = next((c for c in cons if (c.get("title") or "") == "估值对照"), None)
+    if val_concl:
+        parts += [
+            "",
+            f"### 结论二：{_md_cell(val_concl.get('title'))}",
+            "",
+            _md_cell(val_concl.get("text")),
+        ]
     if cons:
-        parts += [""]
-        for i, c in enumerate(cons[:2], 1):
-            parts += [f"### 结论{'一二'[i - 1]}：{_md_cell(c.get('title'))}", "",
-                      _md_cell(c.get("text")), ""]
-        parts += ["> 以上两条由报告 AI 基于本节数据复核改写；脚本草稿只做归纳，"
-                  "不是买卖信号。"]
+        parts += ["> 以上两条分别位于第十四、十五节，由报告 AI 基于本节数据复核改写；"
+                  "脚本草稿只做归纳，不是买卖信号。"]
     return "\n".join(parts) + "\n"
 
 

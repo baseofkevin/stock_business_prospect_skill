@@ -1,6 +1,6 @@
 {
   "skill": "stock-business-prospect",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "exclusions_source": "SKILL.md:description",
   "minimum_pass_rate": 0.85,
   "decoy_tolerance": 0,
@@ -61,6 +61,14 @@
       "expected": "stock-business-prospect",
       "why": "产业资本与股权行为：三个钱包、四要素、价格锚与背离，对应 Step 5.5 与 references/15",
       "covers": ["产业资本"]
+    },
+    {
+      "id": "trigger-08",
+      "type": "should_trigger",
+      "prompt": "这家公司算不算‘十五五’规划重点发展的行业？它在 2016–2020 消费、2020–2021 新能源、2023–2026 AI 这几波里处于什么位置，有没有可能是下一波爆发方向的真实标的？",
+      "expected": "stock-business-prospect",
+      "why": "五年规划对齐、历史浪潮阶段、未来候选与公司暴露，对应 Step 5.5 与 references/16；仍只做证据与条件，不做预测名单",
+      "covers": []
     },
     {
       "id": "decoy-01",

@@ -165,6 +165,24 @@ class TestCapitalLint(CapitalCase):
         probs, _ = L.lint_text(md, None)
         self.assertIn("W11", [p["code"] for p in probs])
 
+    def test_policy_mention_without_company_exposure_warns_w14(self):
+        md = ("# 测试（002565）商业前景：证据与必然性\n\n"
+              "> 报告日期：2026-12-14\n\n"
+              "**结论**：Ⅲ 条件不齐　**瓶颈条件**：无\n\n"
+              "## 十三、产业资本\n\n"
+              "公司属于十五五规划重点产业，未来爆发可期。\n")
+        probs, _ = L.lint_text(md, None)
+        self.assertIn("W14", [p["code"] for p in probs])
+
+    def test_policy_with_exposure_does_not_warn_w14(self):
+        md = ("# 测试（002565）商业前景：证据与必然性\n\n"
+              "> 报告日期：2026-12-14\n\n"
+              "**结论**：Ⅲ 条件不齐　**瓶颈条件**：无\n\n"
+              "## 十三、产业资本\n\n"
+              "公司属于十五五规划重点产业，但相关收入占比仅 2%，无订单，属概念暴露。\n")
+        probs, _ = L.lint_text(md, None)
+        self.assertNotIn("W14", [p["code"] for p in probs])
+
     def test_capital_section_without_digits_warns_w10(self):
         md = ("# 测试（002565）商业前景：证据与必然性\n\n"
               "> 报告日期：2026-12-14\n\n"

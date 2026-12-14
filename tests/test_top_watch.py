@@ -61,6 +61,14 @@ class TestCashValuation(unittest.TestCase):
         self.assertFalse(cv["applicable"])
         self.assertIn("金融股", cv["reason"])
 
+    def test_insurance_it_is_not_financial_stock(self):
+        """保险 IT 是软件服务，不能因为行业名里有“保险”就按金融股处理。"""
+        annual = [{"period": "2025-12-31", "cash": 100e8, "net_profit": 10e8}]
+        cv = T.cash_valuation(annual, {"total_cap_yi": 300.0, "price": 10.0}, close=10.0,
+                              industry="保险IT", name="中科软")
+        self.assertTrue(cv["applicable"])
+        self.assertAlmostEqual(cv["ex_cash_cap_yi"], 200.0)
+
     def test_missing_profit_leaves_gap(self):
         annual = [{"period": "2025-12-31", "cash": 100e8, "net_profit": None}]
         cv = T.cash_valuation(annual, {"total_cap_yi": 300.0}, close=10.0)
@@ -155,6 +163,29 @@ class TestConclusions(unittest.TestCase):
         for c in cons:
             self.assertNotIn("买入", c["text"])
             self.assertNotIn("卖出", c["text"])
+
+    def test_markdown_puts_price_and_valuation_in_two_sections(self):
+        r = {
+            "date": "2026-12-14", "close": 10.0, "price_basis": "qfq",
+            "pos250": 0.01, "high250_date": "2026-12-01",
+            "days_since_high": 1, "phase": "接近 250 日高点",
+            "views": [], "zone": "top",
+            "summary": {"text": "可判断 3 项中 1 项警示", "warn_count": 1,
+                        "judged": 3, "caveat": "只作状态描述"},
+            "valuations": {
+                "target": {"available": False, "reason": "无目标价"},
+                "cash": {"applicable": False, "reason": "不适用"},
+            },
+            "warnings": [],
+        }
+        r["conclusions"] = T.draft_conclusions(r)
+        md = T.render_markdown(r)
+        self.assertIn("## 十四、价格位置观察（四因子，仅状态）", md)
+        self.assertIn("## 十五、估值对照：机构目标价与现金底线（仅状态）", md)
+        self.assertLess(md.index("## 十四、价格位置观察"),
+                        md.index("## 十五、估值对照"))
+        self.assertIn("### 结论一：价格位置", md)
+        self.assertIn("### 结论二：估值对照", md)
 
     def test_non_top_conclusion_says_not_top(self):
         r = {
