@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}{{ page_title }}{% endblock %}
+
+{% block content %}
+<div class="wrap subpage">
+  <div class="crumb"><a href="{{ url_for('index') }}">报告库</a> / <a href="{{ url_for('show_report', rid=report.id) }}">{{ report.name }}</a></div>
+
+  <div class="page-head">
+    <div>
+      <h1>{{ report.name }} <span class="code-chip">{{ report.code }}</span></h1>
+      <p>两版正文逐行对比；先看下面的元信息变化，再读正文——档位没动而段落大改，通常意味着口径换了。</p>
+    </div>
+  </div>
+
+  {% if not rows %}
+  <div class="empty">
+    <h2>只有一版，暂无可比内容</h2>
+    <p>下次重判保存后，这里会自动给出两版差异。</p>
+  </div>
+  {% else %}
+  <form class="diff-pick" method="get" action="{{ url_for('report_diff', rid=report.id) }}">
+    <label>左：版本
+      <select name="a">
+        {% for v in versions %}<option value="{{ v.version }}" {% if v.version == a %}selected{% endif %}>v{{ v.version }} · {{ v.created_at[:16] }}</option>{% endfor %}
+      </select>
+    </label>
+    <span class="arrow">→</span>
+    <label>右：版本
+      <select name="b">
+        {% for v in versions %}<option value="{{ v.version }}" {% if v.version == b %}selected{% endif %}>v{{ v.version }} · {{ v.created_at[:16] }}</option>{% endfor %}
+      </select>
+    </label>
+    <button class="btn btn-sm btn-primary" type="submit">重新对比</button>
+  </form>
+
+  {% if changed %}
+  <div class="meta-diff">
+    <h2>元信息变化</h2>
+    <table class="vtable">
+      <thead><tr><th>字段</th><th>v{{ a }}</th><th>v{{ b }}</th></tr></thead>
+      <tbody>
+        {% for label, old, new in changed %}
+        <tr><td class="nowrap">{{ label }}</td><td class="old">{{ old }}</td><td class="new">{{ new }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="pane-hint">元信息（档位 / 结论 / 瓶颈 / 日期 / 改动原因）没有变化。</p>
+  {% endif %}
+
+  <div class="diff-head">
+    <h2>正文差异 <span>v{{ a }} → v{{ b }}</span></h2>
+    <span class="diff-stats">
+      新增 {{ rows|selectattr('cls', 'equalto', 'add')|list|length }} 行 ·
+      删除 {{ rows|selectattr('cls', 'equalto', 'del')|list|length }} 行
+    </span>
+  </div>
+  <div class="diffbox">
+    <pre>{% for r in rows %}<span class="dl {{ r.cls }}">{{ r.text }}</span>
+{% endfor %}</pre>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

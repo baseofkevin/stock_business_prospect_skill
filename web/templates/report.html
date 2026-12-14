@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}{{ parts.page_title }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('report_css') }}">{% endblock %}
+{% block body_class %}report-page{% endblock %}
+
+{% block content %}
+<div id="prog"></div>
+
+<div class="report-toolbar">
+  <div class="wrap toolbar-in">
+    <a class="back" href="{{ url_for('index') }}">← 报告库</a>
+    <div class="tools">
+      <span class="ver-tag">第 {{ version.version }} 版 · {{ version.created_at[:16] }}</span>
+      {% if version.version != report.current_version %}
+      <a class="btn btn-sm btn-latest" href="{{ url_for('show_report', rid=report.id) }}">看最新版 v{{ report.current_version }}</a>
+      {% endif %}
+      <a class="btn btn-sm" href="{{ url_for('raw_report', rid=report.id) }}">Markdown 源</a>
+      <a class="btn btn-sm" href="{{ url_for('report_versions', rid=report.id) }}">版本</a>
+      <a class="btn btn-sm" href="{{ url_for('report_diff', rid=report.id) }}">对比</a>
+      <a class="btn btn-sm" href="{{ url_for('edit_report', rid=report.id) }}">编辑</a>
+      <button class="btn btn-sm" type="button" onclick="window.print()">打印</button>
+      <form method="post" action="{{ url_for('delete_report', rid=report.id) }}"
+            onsubmit="return confirm('确定删除 {{ report.name }}（{{ report.code }}）及其全部版本？此操作不可恢复。')">
+        <button class="btn btn-sm btn-danger" type="submit">删除</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+{% if lint and (lint.errors or lint.warnings) %}
+<div class="wrap">
+  <details class="lintbox {% if lint.errors %}has-error{% endif %}">
+    <summary>自检：{{ lint.errors }} error / {{ lint.warnings }} warn —— 交付前逐条处理</summary>
+    <ul>
+      {% for p in lint.problems %}
+      <li class="{{ p.level }}"><b>{{ p.code }}</b> {{ p.msg }}</li>
+      {% endfor %}
+    </ul>
+  </details>
+</div>
+{% endif %}
+
+{{ parts.hero|safe }}
+{{ parts.verdict_card|safe }}
+
+<div class="wrap layout">
+  {{ parts.toc|safe }}
+  <main class="doc">
+    {{ parts.body|safe }}
+    <footer class="foot">
+      <div class="legend">
+        <span><b class="v v1">Ⅰ</b>已发生</span>
+        <span><b class="v v2">Ⅱ</b>条件基本齐备</span>
+        <span><b class="v v3">Ⅲ</b>条件不齐</span>
+        <span><b class="v v4">Ⅳ</b>逻辑不可能</span>
+      </div>
+      <div class="gen">只判条件，不打分 · 第 {{ version.version }} 版入库 {{ version.created_at[:16] }} · stock-business-prospect</div>
+    </footer>
+  </main>
+</div>
+{% endblock %}
+
+{% block footer %}{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('report_js') }}"></script>
+{% endblock %}

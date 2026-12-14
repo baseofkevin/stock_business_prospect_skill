@@ -336,7 +336,7 @@ def ingest_url(conn, db, code, item, dry=False, level=None):
 
 def write_candidates(code, cands):
     """链接还原不出来的，落成一份候选清单——给人挑，不往库里灌抓不准的东西。"""
-    d = os.path.join(ROOT, "report")
+    d = os.path.join(ROOT, "data", "candidates")
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, f"候选-{code}-{date.today()}.md")
     with open(p, "w", encoding="utf-8") as f:

@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}报告库{% endblock %}
+
+{% block content %}
+<section class="db-hero">
+  <div class="wrap">
+    <div class="db-eyebrow">LOCAL RESEARCH LIBRARY</div>
+    <h1>商业前景报告库</h1>
+    <p class="db-sub">只判条件，不打分。每份报告是一组必要条件的状态；同一标的每次重判留一版，缺口与瓶颈永远打在第一屏。</p>
+
+    <div class="db-stats">
+      <div class="stat">
+        <span class="stat-v">{{ stats.total }}</span>
+        <span class="stat-k">份报告</span>
+      </div>
+      {% for ch in VERDICT_ORDER %}
+      <div class="stat">
+        <span class="stat-v {{ VERDICT_CLASS[ch] }}">{{ stats.by_verdict.get(ch, 0) }}</span>
+        <span class="stat-k">{{ ch }} {{ VERDICT_LABEL[ch] }}</span>
+      </div>
+      {% endfor %}
+      <div class="stat stat-wide">
+        <span class="stat-v stat-date">{{ stats.updated_at[:10] if stats.updated_at != '-' else '—' }}</span>
+        <span class="stat-k">最近更新</span>
+      </div>
+    </div>
+
+    <form class="search" method="get" action="{{ url_for('index') }}">
+      <input type="search" name="q" value="{{ q }}" placeholder="搜公司名、代码或结论关键词…" aria-label="搜索报告">
+      {% if verdict %}<input type="hidden" name="verdict" value="{{ verdict }}">{% endif %}
+      <button type="submit">搜索</button>
+    </form>
+  </div>
+</section>
+
+<div class="wrap db-body">
+  <nav class="filters" aria-label="按结论档位筛选">
+    <a class="pill {% if not verdict %}on{% endif %}"
+       href="{{ url_for('index', q=q or none) }}">全部 <b>{{ stats.total }}</b></a>
+    {% for ch in VERDICT_ORDER %}
+    <a class="pill {% if verdict == ch %}on{% endif %}"
+       href="{{ url_for('index', q=q or none, verdict=ch) }}">
+      <i class="dot {{ VERDICT_CLASS[ch] }}"></i>{{ ch }} {{ VERDICT_LABEL[ch] }}
+      <b>{{ stats.by_verdict.get(ch, 0) }}</b>
+    </a>
+    {% endfor %}
+    {% if q or verdict %}
+    <a class="pill pill-reset" href="{{ url_for('index') }}">清空条件</a>
+    {% endif %}
+  </nav>
+
+  {% if reports %}
+  <div class="cards">
+    {% for r in reports %}
+    <a class="rcard {{ VERDICT_CLASS.get(r.verdict, 'v0') }}" href="{{ url_for('show_report', rid=r.id) }}">
+      <div class="rcard-top">
+        <span class="rcard-code">{{ r.code }}</span>
+        <span class="rcard-verdict">{{ r.verdict or '—' }}</span>
+      </div>
+      <h2>{{ r.name }}</h2>
+      <p class="rcard-conclusion">{{ r.conclusion or '（正文还没有结论段）' }}</p>
+      {% if r.bottleneck %}
+      <p class="rcard-bn"><span>瓶颈</span>{{ r.bottleneck }}</p>
+      {% endif %}
+      <div class="rcard-meta">
+        <span>{{ r.report_date or '未写报告日期' }}</span>
+        <span>v{{ r.current_version }}</span>
+        <span>更新 {{ r.updated_at[:10] }}</span>
+      </div>
+    </a>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">
+    <div class="empty-mark">Ⅰ Ⅱ Ⅲ Ⅳ</div>
+    {% if q or verdict %}
+    <h2>没有匹配的报告</h2>
+    <p>换个关键词，或 <a href="{{ url_for('index') }}">清空筛选</a>。</p>
+    {% else %}
+    <h2>报告库还是空的</h2>
+    <p>把一篇按模板写好的 Markdown 正文存进来，页面会按语义自动排版。</p>
+    <a class="btn btn-primary" href="{{ url_for('new_report') }}">＋ 新建第一份报告</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

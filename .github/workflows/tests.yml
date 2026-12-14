@@ -15,9 +15,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Install web dependencies
+        run: python -m pip install -r web/requirements.txt
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Check skill routing cases
         run: python3 scripts/routing_check.py --strict
-      - name: Lint example report
-        run: python3 scripts/report_lint.py --dir examples
+      - name: Check report renderer and web app import
+        run: |
+          python3 -c "import sys; sys.path.insert(0, 'web'); import app; print('web app import ok')"

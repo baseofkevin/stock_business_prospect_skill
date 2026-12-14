@@ -1,6 +1,6 @@
 ---
 name: stock-business-prospect
-description: 搜集、汇总一家上市公司的护城河与前景资料，判断其"发展到预期程度"是否必然成立。按需采集公告、定期报告、行情价格，并从搜索/公告全文检索/公众号/RSS 多渠道补料，全部入本地 SQLite 库、标注证据等级、可追溯可复核，产出带必要条件清单与反证条件的 HTML 报告（单文件、排版好、可离线看与打印），多版报告可 diff 与趋势研判；也可做「股价是否进入顶部区域」的四因子状态观察，以及机构目标价、现金扣除与现金底线两条估值对照（只描述状态，不给买卖点）；还可看产业资本与股权行为（增持/减持/回购/定增/并购/质押）在进还是在出、按什么价格与约束，只作行为证据。适用场景：用户给出股票代码或名称，问"这家公司前景怎么样/护城河在哪/这个预期靠不靠谱/能不能走到那一步/为什么市场这么定价/现在是不是到顶部区域了/大股东和产业资本在增持还是减持"；或要求做公司基本面研究、护城河实证、行业景气跟踪、预期可行性检验、投资逻辑复盘、把零散资料（链接/文件/截图）整理成可查询的资料库。不用于纯技术面选股、短线择时、主力资金流向、龙虎榜席位、组合持仓诊断，也不做评分评级。
+description: 搜集、汇总一家上市公司的护城河与前景资料，判断其"发展到预期程度"是否必然成立。按需采集公告、定期报告、行情价格，并从搜索/公告全文检索/公众号/RSS 多渠道补料，全部入本地 SQLite 库、标注证据等级、可追溯可复核，产出带必要条件清单与反证条件的网页报告（本地 Flask 报告库：可搜索、看版本 diff、打印/另存 PDF），多版报告可 diff 与趋势研判；也可做「股价是否进入顶部区域」的四因子状态观察，以及机构目标价、现金扣除与现金底线两条估值对照（只描述状态，不给买卖点）；还可看产业资本与股权行为（增持/减持/回购/定增/并购/质押）在进还是在出、按什么价格与约束，只作行为证据。适用场景：用户给出股票代码或名称，问"这家公司前景怎么样/护城河在哪/这个预期靠不靠谱/能不能走到那一步/为什么市场这么定价/现在是不是到顶部区域了/大股东和产业资本在增持还是减持"；或要求做公司基本面研究、护城河实证、行业景气跟踪、预期可行性检验、投资逻辑复盘、把零散资料（链接/文件/截图）整理成可查询的资料库。不用于纯技术面选股、短线择时、主力资金流向、龙虎榜席位、组合持仓诊断，也不做评分评级。
 agent_created: true
 ---
 
@@ -112,7 +112,7 @@ python3 scripts/discover.py --code 600328 --feed "https://xxx/feed.xml"         
 
 **大模型的正确用法**：让它生成检索词，不让它当证据。`--query` / `--query-file` 就是给它留的口子——它想出"这家公司的天然碱项目环评批复在哪个盟市公示"这种角度，比规则模板强；但它说的结论不能进事实层，一律 E 级，除非顺着它给的线索抓到了 A/B 级原文。
 
-**被封了怎么办**：`--engine-check` 会说哪个不通。要么等十分钟（限流会解），要么给 cookie（浏览器登录该站 → 开发者工具 → 复制 Cookie → 写进 `sources.toml` 的 `[defaults.cookies]`）。抓不到的链接不会硬塞进库，会落成 `report/候选-<代码>-<日期>.md` 让你挑。
+**被封了怎么办**：`--engine-check` 会说哪个不通。要么等十分钟（限流会解），要么给 cookie（浏览器登录该站 → 开发者工具 → 复制 Cookie → 写进 `sources.toml` 的 `[defaults.cookies]`）。抓不到的链接不会硬塞进库，会落成 `data/candidates/候选-<代码>-<日期>.md` 让你挑。
 
 **网络安全默认值**：采集默认验证 TLS 证书，不会自动降级；证书异常时先检查站点/系统 CA。确需排障才用 `--insecure`，不要把它写进日常命令。
 
@@ -184,7 +184,8 @@ python3 $S chain-timeline --code 000629    # 预期日历：什么时候该看�
 判断的价值不在单份报告里，而在**两份之间**。所以每份报告都要归档，且归档时自动存快照——库里数据会变，不快照就永远重建不出"当时我看到的是什么"。
 
 ```bash
-python3 $S save-report --code 600328 --path report/600328-中盐化工-商业前景.html --verdict Ⅲ \
+# 面板/命令行人库时会自动归档；手工补登记时也不再需要 --path：
+python3 $S save-report --code 600328 --verdict Ⅲ \
   --changed-why "2026年报披露，在建工程仅完成计划 12%" --conclusion "一句话结论"
 
 python3 $S reports --code 600328          # 全部版本
@@ -199,6 +200,20 @@ python3 $S report-trend --code 600328     # 多版串成轨迹：判断是怎么
 `report-trend` 会标出两类信号：**反复横跳**（同一条论点或条件状态来回变，说明没想清楚）和**始终未变**（可能很确定，也可能一直没去找反证）。条件轨迹里「始终未满足但档位一直没降」要单独交代。
 
 出现「时点每次后推、档位始终不降」时要特别当心——形式上从未证伪，实质上预期已死。判据与四种演进形态见 `references/12-report-versions.md`。
+
+### 报告展示：本地 web 面板（唯一出口）
+
+报告**不再落成 `report/*.html` / `report/src/*.md` 文件**。正文存在本地报告库 `web/data/reports.db`，由 Flask 面板现场渲染；同一标的再次保存 = 追加一版，旧版只读保留，可逐行 diff。
+
+```bash
+pip install -r web/requirements.txt
+python3 web/app.py                      # → http://127.0.0.1:5050/
+python3 web/manage.py list
+cat /tmp/report.md | python3 web/manage.py add --changed-why "首版" --verdict Ⅲ
+python3 web/manage.py lint --code 600328   # 对库内最新版跑 report_lint 规则
+```
+
+写报告在网页「新建报告 / 编辑」里完成：左侧 Markdown、右侧实时预览、保存前自检（`report_lint.py` 的全部规则），`Ctrl/⌘+S` 保存。保存时自动向 `data/prospect.db` 登记一版并快照**论点、条件、链条与指标**，所以下面的 `report-diff` / `report-trend` 照旧可用；关掉快照用 `web/app.py --no-archive`。阅读页用浏览器打印即可得到 PDF，样式与离线单文件同源。
 
 ---
 
@@ -481,16 +496,15 @@ python3 $S falsifier-check --id 1 --on --evidence 512
 
 1. 新资料 `ingest`、新数据 `put-metric`、新论点 `add-thesis`、验证 `check-thesis`、链条 `chain-*`。
 2. 输出 5–8 个跟踪指标（价格/量/供给/财务各一，必须有阈值与频率），写入 `track`。
-3. 报告落盘：先按 `assets/report_template.md` 把正文写成 `report/src/<代码>-<简称>-商业前景.md`（Markdown 只是写作源，便于改和 diff），先做交叉验证，再跑自检，最后渲染：
+3. 报告入库：按 `assets/report_template.md` 写正文，先交叉验证、再自检，然后存进报告库（不再生成 html/md 文件）：
    ```bash
-   python3 $S verify --code 002565 --md report/src/002565-顺灏股份-商业前景.md
-   # 指标多源偏差、疑似重复资料、引用是否存在/E 级；冲突未解先标 ?
-   python3 scripts/report_lint.py --md report/src/002565-顺灏股份-商业前景.md
-   # 检查结论段/瓶颈/反证数/引用是否可追溯/裸数字/条件与库是否一致；有 error 先改
-   python3 scripts/report_html.py --md report/src/002565-顺灏股份-商业前景.md
-   # → report/002565-顺灏股份-商业前景.html（单文件，无外链，可直接发人）
+   python3 $S verify --code 002565          # 指标多源偏差、疑似重复资料；冲突未解先标 ?
+   cat /tmp/002565.md | python3 web/manage.py add --code 002565 --verdict Ⅲ \
+     --changed-why "..."
+   python3 web/manage.py lint --code 002565 # 结论段/瓶颈/反证数/引用可追溯/裸数字/条件一致性
+   python3 web/app.py                       # → http://127.0.0.1:5050/ 阅读、版本、diff
    ```
-   然后 `save-report --path report/<代码>-<简称>-商业前景.html --verdict Ⅲ --changed-why "..." --conclusion "..."` 归档结论档位（Ⅰ/Ⅱ/Ⅲ/Ⅳ），不填分数。归档会自动快照**论点、条件、链条与指标**——下一版才能做结构化比对。
+   入库时自动 `save-report` 归档结论档位（Ⅰ/Ⅱ/Ⅲ/Ⅳ）、不填分数，并快照**论点、条件、链条与指标**——下一版才能做结构化比对。也可以直接开网页「新建报告」，实时预览与自检都在面板里。
 4. **该标的此前已归档过**：归档后跑一次 `report-diff --code <代码>`，把差异归因写进新报告的「与上一版的差异」一节（模板已预留）。重点交代三件事：结论档位有没有动、动是被什么推动的（证据/数据/口径修正/情绪）、时间表有没有被后推。
 
 ---
@@ -511,21 +525,24 @@ python3 $S falsifier-check --id 1 --on --evidence 512
 
 | 文件 | 说明 |
 |---|---|
-| `report/src/<代码>-<简称>-商业前景.md` | **写作源**。按模板写，只写内容不管样式；改稿、diff、复用都在这一层 |
-| `report/<代码>-<简称>-商业前景.html` | **交付文件**。`report_html.py` 渲染出的单文件 HTML，离线可看、可打印、可直接发人 |
+| `web/data/reports.db` | **报告库**。正文（Markdown）与每一版、元信息、自检结果都在库里；网页现场渲染，不再有独立 html/md 文件 |
+| `web/` | Flask 面板：报告库首页、阅读、Markdown 源、版本历史、两版 diff、新建/编辑（实时预览 + 自检） |
+| `web/manage.py` | 命令行人库：`add` / `import-md` / `list` / `lint` / `delete` / `serve` |
 | `assets/report_template.md` | 模板。章节骨架与每节该填什么 |
+| `scripts/report_html.py` | 渲染器：Markdown → 语义排版（面板与离线单文件共用同一套解析与 CSS） |
 | `scripts/report_lint.py` | 报告自检：结论段/瓶颈/反证数/引用可追溯/裸数字/条件与库是否一致/失效前提（W9）。`--dir` 可批量 |
 | `scripts/top_watch.py` | 四因子价格位置观察（仅状态）+ 机构目标价 / 现金扣除与现金底线；结果落 `top_watch` 表，可多版 diff |
-| `examples/贵州茅台-示例报告.html` | 样例（消费/品牌型：五条预期分别落在 Ⅱ/Ⅲ/Ⅳ，另加一条事实层 Ⅰ）——先看这个再动笔 |
 
-篇幅建议 2500–5000 字（`examples/贵州茅台-示例报告.md` 是方法示范，为展示完整推演会超过该区间）。**宁可写透一条证据链，不要面面俱到罗列。**
+报告库首页已归档贵州茅台（600519）示例：五条预期分别落在 Ⅱ/Ⅲ/Ⅳ，另加一条事实层 Ⅰ——先看它再动笔。
 
-### 渲染：Markdown 写，HTML 交
+篇幅建议 2500–5000 字（示例为展示完整推演会超过该区间）。**宁可写透一条证据链，不要面面俱到罗列。**
+
+### 渲染：Markdown 写，面板展示
 
 ```bash
-python3 scripts/report_html.py --md report/src/002565-顺灏股份-商业前景.md   # 单篇
-python3 scripts/report_html.py --dir report/src                              # 批量重渲染
-python3 scripts/report_html.py --md x.md --out report/x.html --verdict Ⅲ     # 指定输出/档位
+python3 web/app.py                                  # 本地面板（唯一展示入口）
+cat draft.md | python3 web/manage.py add --changed-why "..."   # 入库 / 追加版本
+python3 web/manage.py lint --code 002565            # 对库内最新版自检
 ```
 
 渲染器认这四类约定，**写对了就自动排版，不要手写 HTML/CSS**：
@@ -539,7 +556,7 @@ python3 scripts/report_html.py --md x.md --out report/x.html --verdict Ⅲ     #
 
 正文里的 `Ⅰ/Ⅱ/Ⅲ/Ⅳ` 也会自动着色，`【缺口】` 自动标红——所以**缺口不要用「暂无数据」糊过去**，写 `【缺口】` 才会被看见。
 
-产物是单文件：CSS/JS 内嵌、字体用系统栈、无 CDN，断网、转发、打印都不掉样式。目录（TOC）自动生成并跟随滚动高亮，窄屏自动收成单列。
+面板阅读页自动生成目录并跟随滚动高亮，窄屏收成单列；浏览器打印就是 PDF（工具栏与自检框不打印）。需要临时发离线单文件时，可用 `python3 scripts/report_html.py --md draft.md --out /tmp/x.html` 导出，但**它不是交付路径**，正式报告只在报告库里。
 
 ---
 
@@ -555,7 +572,7 @@ python3 scripts/report_html.py --md x.md --out report/x.html --verdict Ⅲ     #
 - 用 `signal-scan` 的命中当利好报，不看同一份材料里的对冲信号——命中的是文本，不是事实。
 - 跟踪指标全是财报科目（滞后），没有价格/订单/开工率这类领先信号；或指标没阈值。
 - 把"生意好不好"和"什么时候买"混在一个回答里。
-- 报告里手写 HTML/CSS 调样式，或把结论拆成几句散在正文里——结论卡、表格药丸都靠固定写法识别，写散了渲染器就抓不到。样式要改只改 `scripts/report_html.py`。
+- 报告里手写 HTML/CSS 调样式，或把结论拆成几句散在正文里——结论卡、表格药丸都靠固定写法识别，写散了渲染器就抓不到。报告排版改 `scripts/report_html.py`，面板外壳改 `web/static/app.css`，不要绕开面板另存 html/md。
 - 把「拟增持/回购预案」写成「已增持/已回购」；把回购金额上限当实际金额；把回购当大股东增持。
 - 把员工持股五折授予价当「产业资本认可的价值底」——锚是授予日市价，折扣是激励。
 - 把国资纾困/招商引资当「产业资本看好」；把大宗接盘方猜成产业资本（没有权益变动公告就不能认定）。

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ page_title }}{% endblock %}
+
+{% block content %}
+<div class="wrap subpage">
+  <div class="crumb"><a href="{{ url_for('index') }}">报告库</a> / <a href="{{ url_for('show_report', rid=report.id) }}">{{ report.name }}</a></div>
+
+  <div class="page-head">
+    <div>
+      <h1>{{ report.name }} <span class="code-chip">{{ report.code }}</span></h1>
+      <p>Markdown 写作源（第 {{ version.version }} 版，{{ version.created_at[:16] }}）。改稿请走
+        <a href="{{ url_for('edit_report', rid=report.id) }}">编辑</a>，不要另存文件。</p>
+    </div>
+    <div class="head-actions">
+      <button class="btn" type="button" data-copy-target="raw-md">复制全文</button>
+      <a class="btn" href="{{ url_for('report_versions', rid=report.id) }}">版本</a>
+    </div>
+  </div>
+
+  <pre class="raw-pre" id="raw-md">{{ version.markdown }}</pre>
+</div>
+{% endblock %}

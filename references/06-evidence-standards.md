@@ -41,7 +41,7 @@
 
 ```bash
 python3 scripts/prospect_db.py verify --code 600328
-python3 scripts/prospect_db.py verify --code 600328 --md report/src/600328-….md
+python3 web/manage.py lint --code 600328      # 报告正文里的 doc #id 引用检查
 ```
 
 它做三件事：

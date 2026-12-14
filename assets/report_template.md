@@ -1,5 +1,5 @@
 <!--
-写作源模板。本文件由 scripts/report_html.py 渲染成 report/<代码>-<简称>-商业前景.html。
+写作源模板。正文存进 Flask 报告库（网页「新建报告」或 web/manage.py add），由 scripts/report_html.py 现场渲染；不生成独立 html/md 文件。
 
 只写内容，不要写 HTML / CSS / 内联样式。渲染器按下面四条约定自动排版：
   1) 第一行 H1 写成「# <简称>（<代码>）商业前景：证据与必然性」→ 生成深色封面；

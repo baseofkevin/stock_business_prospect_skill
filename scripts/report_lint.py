@@ -25,8 +25,9 @@
   W13 库里有资本动作，报告却没有「产业资本」节
 
 用法：
-    python3 scripts/report_lint.py --md report/src/300470-中密控股-商业前景.md
-    python3 scripts/report_lint.py --dir report/src
+    python3 web/manage.py lint --code 300470      # 直接检查报告库里的最新版（正式流程）
+    python3 scripts/report_lint.py --md /tmp/draft.md
+    python3 scripts/report_lint.py --dir /tmp/drafts
     python3 scripts/report_lint.py --md x.md --json
     python3 scripts/report_lint.py --md x.md --strict   # 警告也算失败
 

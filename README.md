@@ -2,7 +2,7 @@
 
 一个用来回答**「这家公司将来会不会真的走到那一步」**的技能。不做评分评级，只做三件事：把资料搜集齐、标出证据有多硬、检验「预期 → 必要条件 → 是否齐备」这条链断在哪一环。
 
-配套一个纯标准库的本地 SQLite 资料库，所有结论都能追到原文。
+配套本地 SQLite 资料库与 Flask 报告库：核心逻辑纯标准库，只有网页面板需要 Flask。所有结论都能追到原文。
 
 ## 它解决什么问题
 
@@ -25,15 +25,18 @@ scripts/
   net_fetch.py              统一联网层：按 host 节流 / 瞬态重试 / source_health 落库
   collect.py                按需采集：公告、定期报告、调研纪要、问询函、财务三表、一致预期、行情价格
   discover.py               多渠道发现：公告全文检索、搜索引擎、公众号、RSS
-  report_html.py            报告渲染：Markdown 源 → 单文件 HTML（深色封面/结论卡/表格着色/目录）
+  report_html.py            报告渲染器：Markdown → 语义排版（面板与离线导出共用）
   report_lint.py            报告自检：结论/瓶颈/反证数/引用可追溯/裸数字/条件一致性/失效前提
   routing_check.py          技能路由测试：该触发/不该触发/边界用例，守住 description 声明的排除项
+web/
+  app.py                    Flask 报告库：首页/阅读/版本/diff/新建编辑（实时预览+自检）
+  store.py                  报告库读写：正文、版本、元信息、自检、可选结构化归档
+  manage.py                 命令行：add / import-md / list / lint / delete / serve
+  templates/ static/        页面模板与面板样式
+  data/reports.db           报告库（不入库，正文与每版都在这里）
 data/
   sources.toml              采集配置（公司段全部可选，只给代码也能跑）
   prospect.db               本地资料库（不入库，自己攒）
-report/
-  src/*.md                  写作源（Markdown）
-  *.html                    交付文件（渲染产物，样式的唯一实现）
 references/
   01-industry-cycle.md      行业周期位置
   02-moat-valuechain.md     护城河与价值链
@@ -50,7 +53,6 @@ references/
   13-base-rates.md          基率与参照类：外部视角与失败者基率
   glossary.md               术语口径表：每个词只准一个意思（写报告/改代码前扫一眼）
 assets/report_template.md   报告模板（只管章节骨架，样式在渲染器里）
-examples/                   完整示例（贵州茅台 600519，含渲染好的 HTML）
 docs/
   roadmap-2026-12.md        功能研究：从「写作纪律」到「可执行流程」
   rejected.md               想法台账：想过但不做/缓做/降级的事与理由
@@ -150,12 +152,14 @@ python3 prospect_db.py falsifier-add --code 600328 --exp natron_transform \
   --statement "2027Q2 纯碱价格跌破 1100 元/吨" --metric-key soda_ash_futures \
   --op 跌破 --threshold 1100 --unit 元/吨 --due 2027-04-30
 
-# 8. 写报告：先自检，再渲染
-python3 report_lint.py --md ../report/src/600328-中盐化工-商业前景.md
-python3 report_html.py --md ../report/src/600328-中盐化工-商业前景.md   # → ../report/600328-….html
+# 8. 写报告：入库（网页里写，或从 stdin 入库）→ 自检 → 面板查看
+#    不再生成 html/md 文件，正文与每版都在 web/data/reports.db
+cat /tmp/600328.md | python3 web/manage.py add --code 600328 --verdict Ⅲ \
+  --changed-why "半年报低于预期"
+python3 web/manage.py lint --code 600328     # 与入库时同一套 report_lint 规则
+python3 web/app.py                           # → http://127.0.0.1:5050/（阅读/版本/diff/打印）
 
-# 9. 报告归档与多版比对（归档会快照论点、条件、链条、指标）
-python3 prospect_db.py save-report --code 600328 --path ../report/600328-中盐化工-商业前景.html --verdict Ⅲ --changed-why "半年报低于预期"
+# 9. 多版比对（入库时自动登记并快照论点、条件、链条、指标）
 python3 prospect_db.py report-diff --code 600328   # 条件/论点/链条/指标逐项比，并做归因
 python3 prospect_db.py report-trend --code 600328  # 多版轨迹：档位是否反复横跳、条件是否一直没补
 
@@ -165,24 +169,28 @@ python3 prospect_db.py export --code 600328 --out /tmp/600328.json
 python3 prospect_db.py import --in /tmp/600328.json
 ```
 
-> 所有命令均可把 `python3 prospect_db.py` 换成 `python3 scripts/prospect_db.py`，前提是当前目录为技能根目录。若从其他目录运行，请先 `cd <技能目录>` 或使用绝对路径。`report_html.py` / `report_lint.py` 是独立脚本（不在 `prospect_db.py` 的子命令里）。
+> 所有命令均可把 `python3 prospect_db.py` 换成 `python3 scripts/prospect_db.py`，前提是当前目录为技能根目录。若从其他目录运行，请先 `cd <技能目录>` 或使用绝对路径。`report_html.py` / `report_lint.py` 是独立脚本；报告入库、自检、展示统一走 `web/`（先 `pip install -r web/requirements.txt`）。
 >
 > 新增的 `cond-*` / `falsifier-*` 是「必要条件」与「反证」的台账：**只有进库，`report-diff` 才能回答"上次缺的那条补上了吗"**；只写在报告里的条件，下一版就会丢。`report_lint.py` 会在归档前检查结论段、瓶颈条件、反证条数、引用是否可追溯、裸数字，以及报告条件与库是否一致。
 >
 > `top_watch.py` 把四因子位置观察写入 `top_watch` 表（`UNIQUE(code, as_of)`），可多版 `--diff`。它只回答「现在处于什么位置、有几项警示」，**不回答该不该买/卖**；机构目标价与现金底线只作对照，不合成目标价。方法与边界见 `references/14-top-zone.md`。
 
-## 报告长什么样
+## 报告库（Flask 面板）
 
-交付物是**单文件 HTML**（`report/<代码>-<简称>-商业前景.html`），不是 Markdown：断网能看、能转发、能直接打印成 PDF，样式不依赖任何外部资源。
+报告不再落成单份 html/md 文件，而是统一进本地 **Flask 报告库**：
 
-排版是渲染器根据内容语义自动给的，不需要手写 HTML：
+```bash
+pip install -r web/requirements.txt
+python3 web/app.py        # → http://127.0.0.1:5050/
+```
 
-- 深色封面（公司名 + 代码 + 报告日期/数据截止/判断目的），结论档位做成贴在封面下沿的卡片，**结论与瓶颈条件永远在第一屏**；
-- 表格里 A/B/C/D/E 证据等级、已满足/未满足条件状态、Ⅰ/Ⅱ/Ⅲ/Ⅳ 档位自动上色成药丸——一眼能看出"哪条是 A 级、哪条没满足"；
-- 左侧目录随滚动高亮；窄屏自动收成单列，宽表横向滚动；
-- `【缺口】` 自动标红：**看不见缺口，就会把缺口当成结论**。
+- **首页**：按结论档位筛选、全文搜索、最近更新；每张卡片直接给出结论、瓶颈与版本。
+- **阅读页**：深色封面（公司名 + 代码 + 报告日期/数据截止/判断目的），结论卡贴在封面下沿，**结论与瓶颈条件永远在第一屏**；表格里 A/B/C/D/E、已满足/未满足、Ⅰ/Ⅱ/Ⅲ/Ⅳ 自动上色成药丸；目录随滚动高亮；`【缺口】` 自动标红。浏览器打印即 PDF。
+- **版本与 diff**：同一标的每次保存追加一版，旧版只读保留；两版可逐行 diff，并对比档位/结论/瓶颈/日期/改动原因。
+- **编辑器**：左侧 Markdown、右侧实时预览，保存前跑 `report_lint.py` 的全部规则；`Ctrl/⌘+S` 保存。
+- 保存时自动向 `data/prospect.db` 登记一版并快照论点、条件、链条、指标，`report-diff` / `report-trend` 照旧可用。
 
-Markdown 源保留在 `report/src/`，是为了改稿和 diff；样式只在 `scripts/report_html.py` 里实现一次。
+正文（Markdown）存在 `web/data/reports.db` 的 `report_version` 表里；样式只在 `scripts/report_html.py` 实现一次，面板与离线导出共用。需要临时发单文件时：`python3 scripts/report_html.py --md draft.md --out /tmp/x.html`。
 
 ## 价格位置观察（四因子，仅状态）
 
@@ -240,7 +248,8 @@ python3 scripts/top_watch.py --code 600519
 ## 测试
 
 ```bash
-python3 -m unittest discover -s tests -v      # 函数级：数据库/入库/渲染/自检/采集解析
+python3 -m unittest discover -s tests -v      # 函数级：数据库/入库/渲染/自检/采集解析/Web 面板
+python3 -m unittest tests.test_web -v          # 只跑报告库：入库/阅读/版本/diff/预览
 python3 scripts/routing_check.py               # 路由级：该触发/不该触发/边界用例
 ```
 
@@ -249,12 +258,13 @@ python3 scripts/routing_check.py               # 路由级：该触发/不该触
 ## 依赖
 
 - Python 3.11+（使用标准库 `tomllib` 读取采集配置；低版本会退回空配置）
-- 标准库即可运行；抽取 PDF 正文需要系统有 `pdftotext`（poppler-utils），没有则跳过 PDF 正文、保留原件路径
+- 采集与分析只用标准库；报告库面板需要 Flask（`pip install -r web/requirements.txt`）
+- 抽取 PDF 正文需要系统有 `pdftotext`（poppler-utils），没有则跳过 PDF 正文、保留原件路径
 
 ## 注意
 
 - 默认库固定在技能目录 `data/prospect.db`。如果技能安装在只读目录，请先 `python3 scripts/prospect_db.py doctor` 检查，或用 `--db` / `STOCK_PROSPECT_DB` 指向可写位置。
-- `data/prospect.db` 与 `data/pdf/` 不入版本库：体积大，且多为第三方公告原文。clone 后是空库，按需自己采。
+- `data/prospect.db`、`data/pdf/` 与 `web/data/reports.db` 不入版本库：体积大或属于本地研判记录。clone 后是空库，按需自己采、自己写。
 - 搜索引擎是弱依赖，同一 IP 连续请求会被拦。设计上「接口优先（巨潮/东财）、搜索兜底、手投永远可用」，任一渠道失效不中断整轮。
 - 网络抓取默认校验 TLS 证书；只有显式 `--insecure` 才关闭校验，仅用于排障。
 - 查询类只读命令支持 `--json`（`index / pending / gap / profile / browse / docs / search / series / metrics / theses / cond-list / reports / report-show / source-health` 等），分析型命令（`check-fin / verify / implied / report-diff / report-trend / report-baseline / pack`）保留人读输出。

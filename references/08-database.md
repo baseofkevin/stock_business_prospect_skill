@@ -166,7 +166,8 @@ python3 $S check-fin --code 600328 --years 5
 
 ```bash
 python3 $S verify --code 600328
-python3 $S verify --code 600328 --md report/src/600328-中盐化工-商业前景.md
+# 报告正文的引用检查（doc #id 是否存在 / E 级 / 跨标的）已内置在报告库保存时：
+python3 web/manage.py lint --code 600328
 ```
 
 `metric_obs` 存同一指标的多源观测；`verify` 按 `(metric_key, period, basis)` 聚合，默认 >10% 报「偏差」、>50% 报「冲突」、单位不一致报「单位冲突」。它只提示，不自动改 `metric.evidence_level`；建议动作写在 `references/06-evidence-standards.md`。
@@ -257,12 +258,12 @@ python3 $S track --code 000629 --key v2o5_price --freq 周 \
 ### Step 7 报告归档与版本
 
 ```bash
-python3 $S save-report --code 600328 --path report/600328-中盐化工-商业前景.html \
+python3 $S save-report --code 600328 \
   --verdict Ⅲ --changed-why "2026年报披露，在建工程仅完成计划 12%" \
   --conclusion "工期风险上升，成本方向仍成立"
 ```
 
-归档时自动做三件事：记版本号与上一版 id、算报告文件指纹、**把当时的全库状态存成快照**。
+归档时自动做三件事：记版本号与上一版 id、算正文指纹（网页入库时按 Markdown 计算）、**把当时的全库状态存成快照**。
 
 快照存七类：公司档案、每条论点的状态与置信度、**每条必要条件的状态/等级/证据/检验时点**、链条元信息、每个链条跳的数值/等级/风险/内生标记、每个指标的最新值与期间、事件数量与最新日期。同时记 `doc_seen_id` / `event_seen_id` 两个水位——本版归档时已经看过哪些资料和事件。
 

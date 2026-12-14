@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把商业前景报告（Markdown 源）渲染成单文件 HTML。
+"""报告渲染器：Markdown → 语义排版。
+
+正式出口是 Flask 报告库（`web/app.py`）：正文存在 `web/data/reports.db`，
+页面用 `render_parts()` 现场拼装，不生成独立 HTML 文件。本模块同时保留
+`render()` 与命令行导出，用于临时离线查看/打印，不进入报告交付流程：
+
+    python3 scripts/report_html.py --md /tmp/draft.md --out /tmp/draft.html
 
 设计取舍：
-- 报告正文仍用 Markdown 写——模型写得准、diff 得动、改起来便宜；
-- 交付物是 HTML——排版、表格、证据等级、结论档位都要一眼看清；
-- 生成的 HTML 单文件自包含（无 CDN、无外链字体），可以直接发出去、离线看、打印。
-
-用法：
-    python3 scripts/report_html.py --md report/src/002565-顺灏股份-商业前景.md
-    python3 scripts/report_html.py --md x.md --out report/x.html --verdict Ⅲ
-    python3 scripts/report_html.py --dir report/src          # 批量重渲染整个目录
+- 报告正文用 Markdown 写——模型写得准、diff 得动、改起来便宜；
+- 样式只在 CSS 常量里实现一次，面板与离线导出共用；
+- 单文件导出自包含（无 CDN、无外链字体），断网也能看。
 
 识别的约定（都在 assets/report_template.md 里）：
 - 第一个 H1 形如 `# 顺灏股份（002565）商业前景：证据与必然性`
@@ -374,7 +375,13 @@ def extract_verdict(blocks: list[dict]) -> dict | None:
 # --------------------------------------------------------------------------
 # 渲染
 # --------------------------------------------------------------------------
-def render(md: str, verdict_override: str | None = None, stamp: str | None = None) -> tuple[str, dict]:
+def render_parts(md: str, verdict_override: str | None = None,
+                 stamp: str | None = None) -> dict:
+    """把 Markdown 解析成页面片段（Flask 面板与单文件 HTML 共用）。
+
+    返回的每个片段都已经是可直接插入页面的 HTML 字符串；`chip_list` /
+    `verdict` / `info` 是结构化元信息，供报告库入库与列表展示使用。
+    """
     md = re.sub(r"<!--.*?-->", "", md, flags=re.S)  # 编辑批注不进正文
     lines = md.splitlines()
     # 标题
@@ -506,20 +513,12 @@ def render(md: str, verdict_override: str | None = None, stamp: str | None = Non
         for k, v in chips)
     notes_html = "".join(f'<div class="hnote">{inline(x)}</div>' for x in notes)
 
-    # 用源文件的定稿时间，而不是渲染时刻：同样的源必须渲染出同样的字节，
-    # 否则 save-report 的文件指纹每次都变，「正文未改动」的检测就失效了。
+    # 用入库时间（或源文件 mtime），而不是渲染时刻：同样的正文必须渲染出同样的字节，
+    # 否则每次刷新都会变，版本对比与「正文未改动」的检测都会失效。
     generated = stamp or datetime.now().strftime("%Y-%m-%d %H:%M")
-    doc = f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(name)}{f'（{code}）' if code else ''} · 商业前景与必然性检验</title>
-<style>{CSS}</style>
-</head>
-<body>
-<div id="prog"></div>
-<header class="hero">
+    page_title = f"{name}{f'（{code}）' if code else ''} · 商业前景与必然性检验"
+
+    hero = f"""<header class="hero">
   <div class="wrap hero-in">
     <div class="eyebrow">商业前景 · 必然性检验</div>
     <h1>{html.escape(name)}{f'<span class="code">{html.escape(code)}</span>' if code else ''}</h1>
@@ -527,12 +526,40 @@ def render(md: str, verdict_override: str | None = None, stamp: str | None = Non
     <div class="chips">{chips_html}</div>
     {notes_html}
   </div>
-</header>
-{vcard}
+</header>"""
+
+    info = {"name": name, "code": code, "verdict": vd["level"] if vd else "-",
+            "sections": stat["h2"], "tables": stat["tables"]}
+    return {
+        "name": name, "code": code, "rest": rest, "page_title": page_title,
+        "chips": chips_html, "notes": notes_html,
+        "chip_list": chips, "note_list": notes,
+        "hero": hero, "verdict_card": vcard, "toc": "".join(toc_html),
+        "body": "".join(body), "generated": generated,
+        "verdict": vd, "info": info,
+    }
+
+
+def render(md: str, verdict_override: str | None = None,
+           stamp: str | None = None) -> tuple[str, dict]:
+    """渲染成自包含的单文件 HTML（离线看 / 打印 / 存档用）。"""
+    p = render_parts(md, verdict_override, stamp)
+    doc = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(p['page_title'])}</title>
+<style>{CSS}</style>
+</head>
+<body>
+<div id="prog"></div>
+{p['hero']}
+{p['verdict_card']}
 <div class="wrap layout">
-  {''.join(toc_html)}
+  {p['toc']}
   <main class="doc">
-    {''.join(body)}
+    {p['body']}
     <footer class="foot">
       <div class="legend">
         <span><b class="v v1">Ⅰ</b>已发生</span>
@@ -540,7 +567,7 @@ def render(md: str, verdict_override: str | None = None, stamp: str | None = Non
         <span><b class="v v3">Ⅲ</b>条件不齐</span>
         <span><b class="v v4">Ⅳ</b>逻辑不可能</span>
       </div>
-      <div class="gen">只判条件，不打分 · 定稿 {generated} · stock-business-prospect</div>
+      <div class="gen">只判条件，不打分 · 定稿 {p['generated']} · stock-business-prospect</div>
     </footer>
   </main>
 </div>
@@ -548,9 +575,7 @@ def render(md: str, verdict_override: str | None = None, stamp: str | None = Non
 </body>
 </html>
 """
-    info = {"name": name, "code": code, "verdict": vd["level"] if vd else "-",
-            "sections": stat["h2"], "tables": stat["tables"]}
-    return doc, info
+    return doc, p["info"]
 
 
 CSS = r"""
@@ -775,7 +800,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="把商业前景报告 Markdown 渲染成排版好的单文件 HTML")
     ap.add_argument("--md", help="Markdown 源文件")
     ap.add_argument("--dir", help="批量：渲染目录下所有 .md")
-    ap.add_argument("--out", help="输出 HTML 路径（默认与源同名 .html；源在 report/src/ 时输出到 report/）")
+    ap.add_argument("--out", help="输出 HTML 路径（仅临时离线查看；正式报告请存入 web 报告库）")
     ap.add_argument("--verdict", choices=list(VERDICT_CHARS), help="源文件里没有结论段时手动指定档位")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()

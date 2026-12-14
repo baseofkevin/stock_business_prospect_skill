@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}{{ page_title }}{% endblock %}
+
+{% block content %}
+<div class="wrap subpage">
+  <div class="crumb"><a href="{{ url_for('index') }}">报告库</a> / <a href="{{ url_for('show_report', rid=report.id) }}">{{ report.name }}</a></div>
+
+  <div class="page-head">
+    <div>
+      <h1>{{ report.name }} <span class="code-chip">{{ report.code }}</span></h1>
+      <p>共 {{ versions|length }} 版。判断的价值在两版之间：先看「本次改动原因」，再看档位、瓶颈与正文有没有真的动过。</p>
+    </div>
+    <div class="head-actions">
+      <a class="btn btn-primary" href="{{ url_for('edit_report', rid=report.id) }}">编辑最新版</a>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table class="vtable">
+      <thead>
+        <tr><th>版本</th><th>入库时间</th><th>结论</th><th>本次改动原因</th><th>自检</th><th class="ta-r">操作</th></tr>
+      </thead>
+      <tbody>
+        {% for v in versions %}
+        <tr>
+          <td class="vno">v{{ v.version }}{% if v.version == report.current_version %} <span class="tag-latest">最新</span>{% endif %}</td>
+          <td class="nowrap">{{ v.created_at[:16] }}</td>
+          <td><span class="vbadge {{ VERDICT_CLASS.get(v.verdict, 'v0') }}">{{ v.verdict or '—' }}</span></td>
+          <td class="why">{{ v.changed_why or '—' }}</td>
+          <td class="nowrap">
+            {% set l = v.lint_json|fromjson %}
+            {% if l %}{{ l.errors }}e / {{ l.warnings }}w{% else %}—{% endif %}
+          </td>
+          <td class="ta-r nowrap">
+            <a href="{{ url_for('show_version', rid=report.id, version_no=v.version) }}">阅读</a>
+            {% if v.version != report.current_version %}
+            <a href="{{ url_for('report_diff', rid=report.id, a=v.version, b=report.current_version) }}">与最新对比</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

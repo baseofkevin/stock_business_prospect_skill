@@ -2723,7 +2723,7 @@ def cmd_verify(args):
     print("\n③ 报告引用检查（doc #id）")
     md_paths = _report_sources(args.code, args.md)
     if not md_paths:
-        print("   （没找到报告源文件；用 --md report/src/xxx.md 指定）")
+        print("   （没有指定 --md；报告正文的引用检查在 web/manage.py lint 里做）")
     for path in md_paths:
         if not os.path.exists(path):
             print(f"   ⚠️ 文件不存在：{path}")
@@ -4140,7 +4140,8 @@ def cmd_save_report(args):
         "SELECT id,version,verdict,conclusion,file_hash,generated_at FROM report "
         "WHERE code=? ORDER BY id DESC LIMIT 1", (args.code,)).fetchone()
     version = ((prev["version"] or 1) + 1) if prev else 1
-    fh = _file_hash(args.path) if args.path else None
+    fh = (getattr(args, "file_hash", None)
+          or (_file_hash(args.path) if args.path else None))
     dmax = conn.execute("SELECT COALESCE(MAX(id),0) m FROM document").fetchone()["m"]
     emax = conn.execute("SELECT COALESCE(MAX(id),0) m FROM event").fetchone()["m"]
     cur = conn.execute(
@@ -5834,7 +5835,7 @@ def build_parser():
 
     c = sub.add_parser("verify", help="交叉验证：多源指标偏差、疑似重复资料、报告引用")
     c.add_argument("--code", help="只看一个标的；不填则全库")
-    c.add_argument("--md", action="append", help="报告源文件，可重复；默认扫 report/src")
+    c.add_argument("--md", action="append", help="报告源文件，可重复（报告已入库时用 web/manage.py lint）")
     c.add_argument("--conflict", type=float, default=10.0, help="偏差预警阈值（%%，默认 10）")
     c.add_argument("--hard", type=float, default=50.0, help="冲突阈值（%%，默认 50）")
     c.add_argument("--limit", type=int, default=50)

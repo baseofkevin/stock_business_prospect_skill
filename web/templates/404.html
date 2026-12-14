@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}{{ page_title }}{% endblock %}
+
+{% block content %}
+<div class="wrap subpage">
+  <div class="empty empty-404">
+    <div class="empty-mark">404</div>
+    <h2>{{ page_title }}</h2>
+    <p>{{ message or '这个地址没有对应的报告；也可能它已被删除。' }}</p>
+    <a class="btn btn-primary" href="{{ url_for('index') }}">回到报告库</a>
+  </div>
+</div>
+{% endblock %}

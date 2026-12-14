@@ -46,7 +46,7 @@
 | 渠道判定 | 域名 + 来源 + 类型三路规则，可 `reclassify` 重算 |
 | 链条 | `chain` / `chain_node` / `chain_check`，自动查缺供给跳、最弱跳、总时滞、内生性冲突 |
 | 版本 | `save-report` 自动快照当时世界状态；`report-diff` 归因证据驱动/数据驱动/判断漂移；`report-trend` 查反复横跳与时点后推 |
-| 报告 | 单文件 HTML，A/B/C/D/E、已满足/未满足、Ⅰ/Ⅱ/Ⅲ/Ⅳ 自动上色，`【缺口】` 标红 |
+| 报告 | Flask 报告库（正文存 SQLite，网页现场渲染），A/B/C/D/E、已满足/未满足、Ⅰ/Ⅱ/Ⅲ/Ⅳ 自动上色，`【缺口】` 标红 |
 | 工程 | 纯标准库、零依赖、离线可跑；`export/import` 全表备份 |
 
 ### 2.2 真实使用暴露的问题
@@ -268,7 +268,7 @@ python3 scripts/prospect_db.py cond-gap --code 300470
 
 **问题**：渲染器只负责好看，不负责「有没有偷懒」。裸数字、无等级结论、E 级进结论、缺口没标、反证不足三条、跟踪指标不足 5 个——这些都能悄悄混过去。
 
-**方案**：`python3 scripts/report_lint.py --md report/src/x.md`，输出问题列表与严重度：
+**方案**：`python3 web/manage.py lint --code 600328`（或 `scripts/report_lint.py --md /tmp/x.md`），输出问题列表与严重度：
 - 结论段存在、档位合法、瓶颈条件非空；
 - 每个二级标题下至少一条带等级的表格或引用；
 - 数字后必须有单位（正则识别「数字 + 中文单位/亿元/万吨/%」）；
@@ -277,7 +277,7 @@ python3 scripts/prospect_db.py cond-gap --code 300470
 - 报告里的条件状态与 `condition` 表一致（不一致时提示以库为准或先 `cond-set`）；
 - `【缺口】` 数量与「无法判断」条件数匹配（防止把缺口写成「暂无数据」）。
 
-**验收**：拿 `report/src` 下现有 6 份报告跑一遍，能指出真实问题；CI 里对 `examples/` 跑 lint，不过则 `tests.yml` 失败。
+**验收**：拿报告库里现有 7 份报告跑一遍，能指出真实问题；CI 跑 `tests/test_web.py` 与全量单测，不过则 `tests.yml` 失败。
 
 **风险**：规则误报导致作者绕过。对策：规则分级（error / warn），先只拦 error 三条（结论、引用、反证数）。
 
@@ -357,7 +357,7 @@ python3 scripts/prospect_db.py cond-gap --code 300470
 |---|---|---|
 | P2-1 | MCP server | `scripts/mcp_server.py`（stdio、只读、限行数），暴露 `search / doc / series / pack / chain_show / cond_gap / pending`；让任意 agent 直接调用，不必解析 CLI 文本 |
 | P2-2 | 语义检索 / OCR | 可选依赖 `sqlite-vec`（向量）+ 现有 FTS5（BM25）做 RRF 融合；扫描版 PDF 走 tesseract/paddleocr。**默认仍零依赖，检测到才启用** |
-| P2-3 | 招投标 / 环评 / 专利 / 招聘 / 海关 | 口径杂、站点多变，做成 `page_regex` 之外的「半自动 adapter + 人工确认」：抓到候选写入 `report/候选-*.md`，人工挑后再入库 |
+| P2-3 | 招投标 / 环评 / 专利 / 招聘 / 海关 | 口径杂、站点多变，做成 `page_regex` 之外的「半自动 adapter + 人工确认」：抓到候选写入 `data/candidates/候选-*.md`，人工挑后再入库 |
 | P2-4 | 跨公司对比 / 行业供给台账 | `peer` 命令横向比同一 metric；`capacity` 表记行业产能/在建/投产，支撑「供给跳」 |
 | P2-5 | `watch` 提醒 | 变更检测（新公告、指标越界、条件到期）输出本地 Markdown 或 webhook；**仍是按需触发，不改成定时服务** |
 | P2-6 | 预期时点后推指标 | 在 `report-trend` 里算「后推次数 / 累计后推月数 / 每次后推的证据等级」，红黄牌 |
@@ -450,7 +450,7 @@ ALTER TABLE metric ADD COLUMN auto INTEGER DEFAULT 0;  -- 1=程序抽取，未�
 | `references/11-certainty-conditions.md` | 把「六项」与 `condition` 字段对齐；补「条件写得不可检验」的改写示例 |
 | `references/08-database.md` | 新表 DDL、命令示例、迁移说明 |
 | `references/13-red-team.md`（新增） | 红队/反方提问清单、事前验尸、基率对照、Prior Removal 的自查流程 |
-| `examples/` | 现有示例是消费/品牌型（茅台）与周期/成长型；补一份**Ⅳ 逻辑不可能**的示例，展示「否定一条叙事」的完整写法 |
+| 报告库示例 | 现有示例是消费/品牌型（茅台）与周期/成长型；补一份**Ⅳ 逻辑不可能**的示例，展示「否定一条叙事」的完整写法 |
 
 ### 7.2 端到端验收（建议作为 v1.1 的 Definition of Done）
 

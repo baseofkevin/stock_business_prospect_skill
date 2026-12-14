@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}{{ page_title }}{% endblock %}
+
+{% block content %}
+<div class="wrap editor-wrap">
+  <div class="editor-head">
+    <div>
+      <div class="crumb"><a href="{{ url_for('index') }}">报告库</a>{% if report %} / <a href="{{ url_for('show_report', rid=report.id) }}">{{ report.name }}</a>{% endif %}</div>
+      <h1>{{ '编辑报告' if report else '新建报告' }}</h1>
+      <p>正文用 Markdown 写，只写内容不管样式：首行 H1 写「公司名（代码）商业前景…」，紧跟的引用块写报告日期，正文有一段「<code>**结论**：Ⅲ …　**瓶颈条件**：…</code>」。右侧实时预览，保存前先看自检。</p>
+    </div>
+  </div>
+
+  <form method="post" id="report-form" class="editor-form">
+    <div class="editor-grid">
+      <div class="editor-main">
+        <div class="pane-head">
+          <span>Markdown 正文</span>
+          <span class="pane-hint">Ctrl/⌘ + S 保存</span>
+        </div>
+        <textarea id="markdown" name="markdown" spellcheck="false"
+                  placeholder="# 公司（600000）商业前景：证据与必然性&#10;&#10;> 报告日期：2026-12-14　数据截止：2026Q3&#10;&#10;**结论**：Ⅲ 条件不齐　**瓶颈条件**：…">{{ markdown }}</textarea>
+      </div>
+
+      <aside class="editor-side">
+        <div class="side-card">
+          <h2>入库信息</h2>
+          <label class="field">
+            <span>股票代码 <em>H1 能识别时可空</em></span>
+            <input name="code" value="{{ code or '' }}" placeholder="600519" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>本次改动原因 <i class="req">必填</i></span>
+            <textarea name="changed_why" rows="3" placeholder="例：2026 年报披露，在建工程仅完成计划 12%">{{ changed_why or '' }}</textarea>
+            <small>同一标的每次保存都会追加一版；原因是多版趋势归因的唯一凭据。</small>
+          </label>
+          <label class="field">
+            <span>结论档位 <em>正文没有结论段时使用</em></span>
+            <select name="verdict_override">
+              <option value="">（从正文识别）</option>
+              {% for ch in VERDICT_ORDER %}
+              <option value="{{ ch }}" {% if verdict_override == ch %}selected{% endif %}>{{ ch }} {{ VERDICT_LABEL[ch] }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button class="btn btn-primary btn-block" type="submit">
+            {{ '保存为新版本' if report else '存入报告库' }}
+          </button>
+          {% if report %}
+          <p class="side-note">当前 v{{ report.current_version }} → 保存后为 v{{ report.current_version + 1 }}</p>
+          {% endif %}
+        </div>
+
+        <div class="side-card" id="preview-meta">
+          <h2>解析结果</h2>
+          <p class="pane-hint" id="meta-empty">输入正文后自动解析</p>
+          <dl class="meta-list" id="meta-list" hidden></dl>
+        </div>
+
+        <div class="side-card">
+          <h2>自检</h2>
+          <div id="lint-panel" class="lint-live">
+            <p class="pane-hint">保存前会按 <code>report_lint.py</code> 的规则检查结论段、瓶颈、反证数、引用可追溯、裸数字与条件一致性。</p>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </form>
+
+  <section class="preview-block">
+    <div class="preview-head">
+      <h2>实时预览</h2>
+      <span>与保存后的页面同一套渲染器</span>
+    </div>
+    <iframe id="preview" class="preview-frame" title="报告实时预览"
+            sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"></iframe>
+  </section>
+</div>
+{% endblock %}
+
+{% block footer %}{% endblock %}
+
+{% block scripts %}
+<script>window.PREVIEW_URL = "{{ url_for('api_preview') }}";</script>
+<script src="{{ url_for('static', filename='editor.js') }}"></script>
+{% endblock %}

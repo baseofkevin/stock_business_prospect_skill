@@ -30,7 +30,6 @@
 
 ```bash
 python3 scripts/prospect_db.py save-report --code 600328 \
-  --path report/600328-中盐化工-商业前景.html \
   --verdict Ⅲ \
   --changed-why "2026年报披露，在建工程仅完成计划 12%" \
   --conclusion "工期风险上升，成本方向仍成立"
@@ -39,7 +38,7 @@ python3 scripts/prospect_db.py save-report --code 600328 \
 三条硬规矩：
 
 1. **`--changed-why` 不能省。** 这是趋势归因的唯一凭据。半年后你只会看到「第 3 版」，不会记得为什么跑。
-2. **报告文件先落盘再归档。** 快照存的是判断状态，正文还在 md 文件里。归档会算文件指纹，同一份文件重复归档会被识别。
+2. **正文与版本都进报告库。** 快照存的是判断状态，正文在 `web/data/reports.db`；归档会算正文指纹，同一份正文重复归档会被识别。
 3. **旧报告不要删。** 判断错了的版本比判断对的版本更有价值——它是校准你自己的唯一样本。
 
 ## 三、看两份：`report-diff`
@@ -193,7 +192,7 @@ industry_turn         ○ 40   ⚠ 45   ✗ 15
 ```bash
 S=scripts/prospect_db.py
 
-$S save-report --code 600328 --path report/600328-中盐化工-商业前景.html --verdict Ⅲ \
+$S save-report --code 600328 --verdict Ⅲ \
    --changed-why "2026年报披露" --conclusion "..."
 
 $S reports --code 600328            # 该司所有版本，看有没有多版
